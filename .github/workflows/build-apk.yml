@@ -22,3 +22,13 @@ jobs:
           name: MamaReader-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+      - name: Prepare Android smoke test
+        run: |
+          sudo chmod 666 /dev/kvm
+          python3 -m pip install beautifulsoup4
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          disable-animations: true
+          script: python3 -u smoke.py

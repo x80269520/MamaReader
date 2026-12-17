@@ -22,6 +22,10 @@ import org.json.JSONObject
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("reader", MODE_PRIVATE) }
     private lateinit var web: WebView
+    private var story: Story? = null
+    private var storyTitle: String? = null
+    private var generation = 0
+    private val textView get() = findViewById<TextView>(R.id.storyText)
     private val palettes = listOf(
         "#F6EFE2" to "#2C2623",
         "#E6EFE3" to "#233024",
@@ -66,24 +70,41 @@ class MainActivity : Activity() {
                 if (valid(url)) stylePage()
             }
 
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
-                !valid(request.url.toString())
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (story != null || !valid(request.url.toString())) return true
+                if (!request.isForMainFrame) return false
+                val host = request.url.host.orEmpty().lowercase()
+                if (host.contains("shopee") || host == "shp.ee" || host.endsWith(".shp.ee")) return true
+                if (Story.matches(request.url)) {
+                    openPage(request.url.toString())
+                    return true
+                }
+                return clean && !request.hasGesture() && host != view.url?.let { Uri.parse(it).host }
+            }
 
             override fun onPageFinished(view: WebView, url: String) {
                 if (valid(url) && url == view.url) stylePage()
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                if (valid(url)) prefs.edit().putString("last", url).apply()
+                if (story == null && valid(url)) prefs.edit().putString("last", url).apply()
             }
         }
         findViewById<Button>(R.id.mode).setOnClickListener {
+            story?.let { current ->
+                showStory(current)
+                return@setOnClickListener
+            }
             clean = !clean
             (it as Button).text = if (clean) "看原文" else "純文字"
             stylePage()
         }
         findViewById<Button>(R.id.back).setOnClickListener {
-            if (web.canGoBack()) web.goBack() else note("已經是第一頁了")
+            val current = story
+            if (current != null) {
+                if (current.page > 1) showStory(current.copy(page = current.page - 1))
+                else note("已經是第一頁了")
+            } else if (web.canGoBack()) web.goBack() else note("已經是第一頁了")
         }
         findViewById<Button>(R.id.themeButton).setOnClickListener {
             AlertDialog.Builder(this).setTitle("選擇護眼底色")
@@ -108,7 +129,7 @@ class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        web.saveState(outState)
+        if (story == null) web.saveState(outState)
         super.onSaveInstanceState(outState)
     }
 
@@ -144,8 +165,56 @@ class MainActivity : Activity() {
 
     private fun openPage(url: String) {
         if (!valid(url)) return
+        val uri = Uri.parse(url)
+        if (Story.matches(uri)) {
+            val target = Story.parse(uri) ?: return note("請貼上喵喵網的文章網址")
+            showStory(target)
+            return
+        }
+        generation++
+        story = null
+        findViewById<View>(R.id.paper).visibility = View.GONE
+        findViewById<Button>(R.id.mode).text = if (clean) "看原文" else "純文字"
+        web.visibility = View.VISIBLE
+        web.onResume()
         findViewById<View>(R.id.welcome).visibility = View.GONE
         web.loadUrl(url)
+    }
+
+    private fun showStory(target: Story) {
+        val ticket = ++generation
+        story = target
+        storyTitle = null
+        web.stopLoading()
+        web.loadUrl("about:blank")
+        web.onPause()
+        web.visibility = View.GONE
+        findViewById<View>(R.id.welcome).visibility = View.GONE
+        findViewById<Button>(R.id.mode).text = "重讀"
+        val paper = findViewById<ScrollView>(R.id.paper)
+        paper.visibility = View.VISIBLE
+        paper.scrollTo(0, 0)
+        textView.text = "正在讀取第 ${target.page} 頁…"
+        val next = findViewById<Button>(R.id.nextPage)
+        next.visibility = View.GONE
+        Thread {
+            val result = runCatching { target.load() }.getOrNull()
+            runOnUiThread {
+                if (ticket != generation || isDestroyed || isFinishing) return@runOnUiThread
+                if (result == null) {
+                    textView.text = "暫時讀不到正文，請按上方「重讀」。"
+                    return@runOnUiThread
+                }
+                prefs.edit().putString("last", target.url).apply()
+                storyTitle = result.title + " · 第 ${target.page} 頁"
+                textView.text = "$storyTitle\n\n${result.body}"
+                if (result.more) {
+                    next.visibility = View.VISIBLE
+                    next.setOnClickListener { showStory(target.copy(page = target.page + 1)) }
+                }
+                paper.scrollTo(0, 0)
+            }
+        }.start()
     }
 
     private fun paste() {
@@ -175,6 +244,7 @@ class MainActivity : Activity() {
     private fun resize(delta: Int) {
         zoom = (zoom + delta).coerceIn(100, 250)
         web.settings.textZoom = zoom
+        textView.textSize = zoom * 0.17f
         prefs.edit().putInt("zoom", zoom).apply()
         note("字體 $zoom%")
     }
@@ -183,6 +253,8 @@ class MainActivity : Activity() {
         val (bg, fg) = palettes[palette]
         findViewById<View>(R.id.root).setBackgroundColor(Color.parseColor(bg))
         web.setBackgroundColor(Color.parseColor(bg))
+        textView.textSize = zoom * 0.17f
+        textView.setTextColor(Color.parseColor(fg))
         for (id in listOf(R.id.welcome, R.id.back, R.id.mode, R.id.themeButton, R.id.paste,
             R.id.smaller, R.id.larger, R.id.save, R.id.shelf)) {
             findViewById<TextView>(id).setTextColor(Color.parseColor(fg))
@@ -191,6 +263,7 @@ class MainActivity : Activity() {
     }
 
     private fun stylePage() {
+        if (story != null) return
         val (bg, fg) = palettes[palette]
         web.evaluateJavascript("($readerScript)($clean)", null)
         if (!clean) {
@@ -215,8 +288,9 @@ class MainActivity : Activity() {
     }
 
     private fun bookmark() {
-        val url = web.url?.takeIf { valid(it) } ?: return note("請先開啟小說")
-        val title = web.title?.takeIf { it.isNotBlank() } ?: url
+        if (story != null && storyTitle == null) return note("請等正文載入")
+        val url = story?.url ?: web.url?.takeIf { valid(it) } ?: return note("請先開啟小說")
+        val title = storyTitle ?: web.title?.takeIf { it.isNotBlank() } ?: url
         val old = (0 until books.length()).firstOrNull { books.getJSONObject(it).getString("url") == url }
         if (old != null) books.remove(old)
         books.put(JSONObject().put("url", url).put("title", title))
