@@ -1,4 +1,10 @@
 <resources>
+    <style name="ReaderNightDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#D8CFC2</item>
+        <item name="android:colorBackground">#1E1E1E</item>
+        <item name="android:windowBackground">#1E1E1E</item>
+        <item name="android:textColorPrimary">#D8CFC2</item>
+    </style>
     <style name="ReaderButton" parent="@android:style/Widget.Material.Button.Borderless">
         <item name="android:layout_width">0dp</item>
         <item name="android:layout_weight">1</item>

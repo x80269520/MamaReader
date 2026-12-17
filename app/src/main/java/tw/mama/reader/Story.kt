@@ -4,7 +4,8 @@ import android.net.Uri
 import org.jsoup.Jsoup
 
 data class Story(val id: String, val page: Int) {
-    val url get() = "https://www.celebuzzz.com/article/$id" + if (page == 1) "" else "?page=$page"
+    val local get() = id.startsWith("clip-")
+    val url get() = if (local) "reader://text/$id" else "https://www.celebuzzz.com/article/$id" + if (page == 1) "" else "?page=$page"
 
     data class Text(val title: String, val body: String, val more: Boolean)
 
@@ -45,6 +46,10 @@ data class Story(val id: String, val page: Int) {
         }
 
         fun parse(uri: Uri): Story? {
+            if (uri.scheme == "reader" && uri.host == "text") {
+                val id = uri.lastPathSegment ?: return null
+                return if (id.matches(Regex("clip-[0-9a-f-]{36}"))) Story(id, 1) else null
+            }
             if (!matches(uri)) return null
             val id = Regex("/article/([0-9]+)/?").matchEntire(uri.path.orEmpty())?.groupValues?.get(1) ?: return null
             return Story(id, uri.getQueryParameter("page")?.toIntOrNull()?.coerceIn(1, 10000) ?: 1)

@@ -22,7 +22,7 @@
         </ScrollView>
         <TextView android:id="@+id/welcome" android:layout_width="match_parent" android:layout_height="match_parent"
             android:gravity="center" android:textSize="22sp" android:lineSpacingExtra="8dp"
-            android:text="媽媽小說閱讀器\n\n點上方「貼網址」開始閱讀\n或從 Facebook、Chrome\n分享小說連結到這裡"/>
+            android:text="媽媽小說閱讀器\n\n點「貼網址」開啟連結或貼文字\n點「書架」找回閱讀紀錄\n點「換底色」設定點擊翻頁"/>
         <ImageView android:id="@+id/previousFrame" android:visibility="gone"
             android:background="#F6EFE2" android:clickable="true" android:scaleType="fitXY"
             android:layout_width="match_parent" android:layout_height="match_parent"/>

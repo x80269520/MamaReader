@@ -25,8 +25,8 @@ jobs:
       - name: Build update pair
         if: github.ref == 'refs/heads/main'
         run: |
-          ./gradlew :app:assembleRelease -PreaderCode=7
-          cp app/build/outputs/apk/release/app-release-unsigned.apk earlier-unsigned.apk
+          curl -fsSL https://github.com/x80269520/MamaReader/releases/download/v1.6/MamaReader-1.6.apk -o earlier.apk
+          echo 'e45f18faaa07a4c2b031cf6ccd80bf24f332cfc1357bef6c1f68fff3dd26d916  earlier.apk' | sha256sum -c -
           ./gradlew :app:assembleRelease
       - name: Sign and check release certificate
         if: github.ref == 'refs/heads/main'
@@ -46,7 +46,6 @@ jobs:
             "$signer" sign --ks "$keyfile" --ks-type PKCS12 --ks-pass env:SIGNING_PASS --out "$2" "$1"
             "$signer" verify --print-certs "$2" | grep -i 'certificate SHA-256 digest: a9ebe45c38dd2e44cb5e86b0fa7d8e255308b84313ab4897b649d55cc610e5e4'
           }
-          sign earlier-unsigned.apk earlier.apk
           sign app/build/outputs/apk/release/app-release-unsigned.apk MamaReader.apk
       - uses: actions/upload-artifact@v6
         if: github.ref == 'refs/heads/main'
@@ -67,7 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [smoke.py, tests/reminder.py, tests/upgrade.py]
+        test: [smoke.py, tests/reminder.py, tests/upgrade.py, tests/library.py]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5

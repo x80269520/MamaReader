@@ -68,6 +68,7 @@ def progress():
     xml=adb('exec-out','run-as',pkg,'cat','shared_prefs/reader.xml')
     entries=json.loads(ET.fromstring(xml).find("./string[@name='books']").text)
     assert len(entries)==1
+    entries[0].pop('recent',None)
     return entries[0]
 
 adb('shell','input','swipe',w//2,int(h*.75),w//2,int(h*.3),650)
@@ -128,6 +129,7 @@ def web_progress():
     time.sleep(2)
     xml=adb('exec-out','run-as',pkg,'cat','shared_prefs/reader.xml')
     entries=json.loads(ET.fromstring(xml).find("./string[@name='books']").text)
+    entries[0].pop('recent',None)
     assert len(entries)==2 and entries[0]==before
     print('Web progress',entries[1]['url'],entries[1].get('position',{}).get('index'))
     return entries[1]

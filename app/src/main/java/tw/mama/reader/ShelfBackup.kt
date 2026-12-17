@@ -13,11 +13,19 @@ object ShelfBackup {
             val item = rows.getJSONObject(i)
             val url = item.getString("url")
             val uri = Uri.parse(url)
-            require(uri.scheme in listOf("https","http") && !uri.host.isNullOrBlank() && uri.userInfo == null)
+            val story = Story.parse(uri)
+            require((story?.local == true && story.url == url) ||
+                (uri.scheme in listOf("https","http") && !uri.host.isNullOrBlank() && uri.userInfo == null))
             val name = item.getString("title").trim()
             require(name.isNotEmpty() && !name.contains("://"))
             val clean = JSONObject().put("title",name).put("url",url)
-            Story.parse(uri)?.let { clean.put("id",it.id) }
+            story?.let { clean.put("id",it.id) }
+            if (story?.local == true) {
+                val body = item.getString("body")
+                require(body.isNotBlank() && body.length <= 300000)
+                clean.put("body", body)
+            }
+            clean.put("pin", item.optBoolean("pin")).put("recent",item.optLong("recent"))
             listOf("line","offset","y").forEach { if (item.has(it)) clean.put(it,item.getInt(it).coerceAtLeast(0)) }
             item.optJSONObject("position")?.let { pos ->
                 pos.remove("links")

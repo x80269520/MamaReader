@@ -20,6 +20,138 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : Activity() {
+    private val history by lazy { JSONArray(prefs.getString("history", "[]") ?: "[]") }
+    private var tapPages = false
+    private val dialogContext: android.content.Context
+        get() = if (palette == 2) android.view.ContextThemeWrapper(this, R.style.ReaderNightDialog) else this
+    private fun alert() = AlertDialog.Builder(dialogContext,
+        if (palette == 2) R.style.ReaderNightDialog else android.R.style.Theme_Material_Light_Dialog_Alert)
+
+    private fun historyItem(url: String): JSONObject? =
+        (0 until history.length()).asSequence().map { history.getJSONObject(it) }
+            .firstOrNull { it.optString("url") == url }
+
+    private fun persistHistory() {
+        prefs.edit().putString("history", history.toString()).apply()
+    }
+
+    private fun discardClip(entry: JSONObject) {
+        val url = entry.getString("url")
+        val page = Story.parse(Uri.parse(url)) ?: return
+        if (!page.local || book(url) != null || historyItem(url) != null ||
+            (0 until removed.length()).any { removed.getJSONObject(it).optString("url") == url }) return
+        getSharedPreferences("page_" + page.id, MODE_PRIVATE).edit().clear().apply()
+    }
+
+    private fun visit(url: String, name: String) {
+        val now = System.currentTimeMillis()
+        val b = book(url)
+        b?.put("recent", now)
+        val index = (0 until history.length()).firstOrNull { history.getJSONObject(it).optString("url") == url }
+        val item = if (index == null) JSONObject().put("url", url) else history.remove(index) as JSONObject
+        val title = b?.optString("title") ?: name.replace(Regex("""https?://\S+""", RegexOption.IGNORE_CASE), "").trim()
+        history.put(item.put("title", title.ifBlank { "未命名網頁" }.take(120)).put("recent", now))
+        if (history.length() > 30) discardClip(history.remove(0) as JSONObject)
+        persistHistory()
+        if (b != null) persistBooks()
+    }
+
+    private fun showHistory() {
+        if (history.length() == 0) return note("還沒有閱讀紀錄")
+        val entries = List(history.length()) { history.getJSONObject(history.length()-1-it) }
+        val labels = entries.map { progressLabel(it) }.toTypedArray()
+        alert().setTitle("最近閱讀（最多 30 頁）")
+            .setItems(labels) { _, i -> openPage(entries[i].getString("url")) }
+            .setNegativeButton("關閉", null)
+            .setNeutralButton("清空紀錄") { _, _ ->
+                alert().setTitle("清空閱讀紀錄？")
+                    .setMessage("未存書籤的貼上文字也會刪除。書架不受影響。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("清空") { _, _ ->
+                        while (history.length() > 0) discardClip(history.remove(0) as JSONObject)
+                        persistHistory()
+                        prefs.edit().remove("last").apply()
+                    }.show()
+            }.show()
+    }
+
+    private fun pasteText(initial: String) {
+        val input = EditText(dialogContext).apply {
+            hint = "貼上小說文字"
+            minLines = 4
+            maxLines = 9
+            setText(initial)
+        }
+        val dialog = alert().setTitle("貼文字 · 只存於本機").setView(input)
+            .setMessage("按閱讀後會保留在最近閱讀。想長期保留，請存書籤。")
+            .setNegativeButton("取消", null).setPositiveButton("閱讀", null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val body = input.text.toString().trim()
+            if (body.isEmpty() || body.length > 300000) {
+                input.error = "請貼上 1 至 30 萬字"
+                return@setOnClickListener
+            }
+            val page = Story("clip-" + java.util.UUID.randomUUID(), 1)
+            val title = body.lineSequence().first().substringBefore("://").take(22).trim().ifBlank { "貼上的文字" }
+            getSharedPreferences("page_" + page.id, MODE_PRIVATE).edit()
+                .putString("url", page.url).putString("body", body).putString("title", title).apply()
+            dialog.dismiss()
+            showStory(page)
+        }
+    }
+
+    private fun tapSettings() {
+        alert().setTitle("點擊翻頁").setMessage("點正文上方 1/3 往前，下方 1/3 往後。中間留給正常操作，仍可滑動。")
+            .setSingleChoiceItems(arrayOf("開啟", "關閉"), if (tapPages) 0 else 1) { d, i ->
+                tapPages = i == 0
+                prefs.edit().putBoolean("tapPages", tapPages).apply()
+                if (story == null && web.url != null) installWebTap()
+                d.dismiss()
+            }.show()
+    }
+
+    private fun installWebTap() {
+        web.evaluateJavascript("""
+            (function(enabled) {
+              if (window.mamaTap) document.removeEventListener('click', window.mamaTap, true);
+              if (!enabled) return;
+              window.mamaTap = function(e) {
+                if (!e.isTrusted || !e.detail || !e.target.closest || e.target.closest(
+                  'a,button,input,textarea,label,select,summary,video,[role],[onclick],[contenteditable]')) return;
+                if (!e.target.closest('article,main,p,pre,blockquote,#content,.chapter-content') ||
+                    String(window.getSelection())) return;
+                var dir = e.clientY < innerHeight/3 ? -1 : e.clientY > innerHeight*2/3 ? 1 : 0;
+                if (!dir) return;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                window.scrollBy(0,Math.floor(innerHeight*0.82)*dir);
+              };
+              document.addEventListener('click',window.mamaTap,true);
+            })($tapPages);
+        """.trimIndent(), null)
+    }
+
+    private fun nativeTaps() {
+        val detector = android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: android.view.MotionEvent) = true
+            override fun onSingleTapConfirmed(e: android.view.MotionEvent): Boolean {
+                if (!tapPages || !ready || story == null || !paper.isShown) return false
+                if (e.y + paper.scrollY > textView.bottom) return false
+                val dir = when {
+                    e.y < paper.height / 3 -> -1
+                    e.y > paper.height * 2 / 3 -> 1
+                    else -> return false
+                }
+                paper.smoothScrollBy(0, (paper.height * 0.82).toInt() * dir)
+                return true
+            }
+        })
+        paper.setOnTouchListener { _, event ->
+            if (tapPages) detector.onTouchEvent(event)
+            false
+        }
+    }
+
     private val prefs by lazy { getSharedPreferences("reader", MODE_PRIVATE) }
     private lateinit var web: WebView
     private var story: Story? = null
@@ -111,6 +243,8 @@ class MainActivity : Activity() {
         paper.setOnScrollChangeListener(scroll)
         paper.isSaveEnabled = false
         web.setOnScrollChangeListener(scroll)
+        nativeTaps()
+        tapPages = prefs.getBoolean("tapPages", true)
         palette = prefs.getInt("palette", 0).coerceIn(0, 2)
         zoom = prefs.getInt("zoom", 160).coerceIn(100, 250)
         resting = prefs.getBoolean("resting", false)
@@ -171,7 +305,7 @@ class MainActivity : Activity() {
         }
         findViewById<Button>(R.id.mode).setOnClickListener {
             story?.let { current ->
-                showStory(current, refresh = true)
+                if (current.local) showHistory() else showStory(current, refresh = true)
                 return@setOnClickListener
             }
             clean = !clean
@@ -186,7 +320,8 @@ class MainActivity : Activity() {
             } else if (web.canGoBack()) web.goBack() else note("已經是第一頁了")
         }
         findViewById<Button>(R.id.themeButton).setOnClickListener {
-            AlertDialog.Builder(this).setTitle("選擇護眼底色")
+            alert().setTitle("選擇護眼底色")
+                .setNeutralButton("點擊翻頁") { _, _ -> tapSettings() }
                 .setSingleChoiceItems(arrayOf("護眼米黃", "柔和豆沙綠", "夜間暗色"), palette) { dialog, index ->
                     palette = index
                     prefs.edit().putInt("palette", index).apply()
@@ -258,7 +393,12 @@ class MainActivity : Activity() {
             else -> return false
         }
         if (url == null) {
-            note("找不到網址，請分享含有連結的文字")
+            val text = source.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+            if (source.action == Intent.ACTION_SEND && text.isNotBlank()) {
+                pasteText(text)
+                return true
+            }
+            note("找不到網址或文字")
             return false
         }
         openPage(url)
@@ -266,6 +406,7 @@ class MainActivity : Activity() {
     }
 
     private fun openPage(input: String) {
+        Story.parse(Uri.parse(input))?.takeIf { it.local }?.let { showStory(it); return }
         val url = sharedLink(input)
         if (!valid(url)) return
         clearFailure()
@@ -294,11 +435,11 @@ class MainActivity : Activity() {
     private fun showStory(target: Story, refresh: Boolean = false) {
         savePosition()
         val ticket = ++generation
-        val saved = book(target.url)?.takeIf { it.optString("url") == target.url }
+        val saved = book(target.url)?.takeIf { it.optString("url") == target.url } ?: historyItem(target.url)
         fun display(result: Story.Text?) {
             if (ticket != generation || isDestroyed || isFinishing) return
             if (result == null) {
-                AlertDialog.Builder(this).setTitle("讀不到第 ${target.page} 頁")
+                alert().setTitle("讀不到第 ${target.page} 頁")
                     .setMessage("請檢查網路，或稍後再試。已保留原本的閱讀進度。")
                     .setPositiveButton("重試") { _, _ -> showStory(target, true) }
                     .setNegativeButton("取消", null).show()
@@ -318,13 +459,14 @@ class MainActivity : Activity() {
             web.onPause()
             web.visibility = View.GONE
             findViewById<View>(R.id.welcome).visibility = View.GONE
-            findViewById<Button>(R.id.mode).text = "重讀"
+            findViewById<Button>(R.id.mode).text = if (target.local) "紀錄" else "重讀"
             paper.visibility = View.VISIBLE
             val next = findViewById<Button>(R.id.nextPage)
             next.visibility = View.GONE
             loaded = result
+            visit(target.url, result.title)
             prefs.edit().putString("last", target.url).apply()
-            storyTitle = result.title + " · 第 ${target.page} 頁"
+            storyTitle = if (target.local) book(target.url)?.optString("title") ?: result.title else result.title + " · 第 ${target.page} 頁"
             textView.text = "$storyTitle\n\n${result.body}"
             if (result.more) {
                 next.visibility = View.VISIBLE
@@ -333,6 +475,12 @@ class MainActivity : Activity() {
             restoreLine(offset, ticket)
         }
         val cache = getSharedPreferences("page_" + target.id, MODE_PRIVATE)
+        if (target.local) {
+            val body = cache.getString("body", null)
+            if (body.isNullOrEmpty()) return note("找不到這篇文字")
+            display(Story.Text(cache.getString("title", null) ?: "貼上的文字", body, false))
+            return
+        }
         if (!refresh && saved != null && cache.getString("url", null) == target.url) {
             val body = cache.getString("body", null)
             if (!body.isNullOrEmpty()) {
@@ -349,13 +497,14 @@ class MainActivity : Activity() {
     private fun paste() {
         val clipboard = getSystemService(ClipboardManager::class.java)
         val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-        val input = EditText(this).apply {
+        val input = EditText(dialogContext).apply {
             hint = "https://…"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setText(extract(text).orEmpty())
             selectAll()
         }
-        val dialog = AlertDialog.Builder(this).setTitle("貼上或輸入小說網址").setView(input)
+        val dialog = alert().setTitle("貼上或輸入小說網址").setView(input)
+            .setNeutralButton("貼文字") { _, _ -> pasteText(text) }
             .setNegativeButton("取消", null).setPositiveButton("開啟", null).show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val raw = input.text.toString().trim()
@@ -395,6 +544,17 @@ class MainActivity : Activity() {
         val (bg, fg) = palettes[palette]
         findViewById<View>(R.id.root).setBackgroundColor(Color.parseColor(bg))
         web.setBackgroundColor(Color.parseColor(bg))
+        fallback.setBackgroundColor(Color.parseColor(bg))
+        window.statusBarColor = Color.parseColor(bg)
+        window.navigationBarColor = Color.parseColor(bg)
+        window.decorView.systemUiVisibility = if (palette == 2) 0 else
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        for (id in listOf(R.id.nextPage, R.id.retry)) {
+            val button = findViewById<Button>(id)
+            button.setTextColor(Color.parseColor(fg))
+            button.backgroundTintList = android.content.res.ColorStateList.valueOf(
+                Color.parseColor(if (palette == 2) "#383633" else "#E0DCCB"))
+        }
         textView.textSize = zoom * 0.17f
         textView.setTextColor(Color.parseColor(fg))
         for (id in listOf(R.id.welcome, R.id.back, R.id.mode, R.id.themeButton, R.id.paste,
@@ -407,6 +567,7 @@ class MainActivity : Activity() {
     private fun stylePage() {
         if (story != null) return
         val (bg, fg) = palettes[palette]
+        installWebTap()
         web.evaluateJavascript("($readerScript)($clean)", null)
         if (!clean) {
             web.evaluateJavascript("document.getElementById('mama-reader-style')?.remove()", null)
@@ -463,18 +624,16 @@ class MainActivity : Activity() {
         currentWeb = url
         webBook = entry
         prefs.edit().putString("last", url).apply()
-        if (entry == null) {
-            ready = true
-            return
-        }
-        if (entry.optString("url") != url) {
+        visit(url, web.title.orEmpty())
+        if (entry != null && entry.optString("url") != url) {
             entry.put("url", url).remove("position")
             entry.put("y", 0)
             persistBooks()
             web.scrollTo(0, 0)
         }
-        val pos = entry.optJSONObject("position")
-        if (pos != null) restoreWeb(pos) else web.scrollTo(0, entry.optInt("y"))
+        val location = entry?.takeIf { it.has("position") || it.has("y") } ?: historyItem(url)
+        val pos = location?.optJSONObject("position")
+        if (pos != null) restoreWeb(pos) else if (location?.has("y") == true) web.scrollTo(0, location.optInt("y"))
         val ticket = generation
         web.postDelayed({
             if (failedUrl == null && ticket == generation && currentWeb == url && web.url == url && story == null) {
@@ -494,6 +653,7 @@ class MainActivity : Activity() {
     private fun progressLabel(entry: JSONObject): String {
         val title = entry.getString("title")
         val storyPage = Story.parse(Uri.parse(entry.getString("url")))
+        if (storyPage?.local == true) return "$title\n貼上文字・第 ${entry.optInt("line", 1)} 行"
         if (storyPage != null) return "$title\n第 ${storyPage.page} 頁・第 ${entry.optInt("line", 1)} 行"
         val pos = entry.optJSONObject("position") ?: return title
         val chapter = pos.optString("chapter")
@@ -544,21 +704,27 @@ class MainActivity : Activity() {
         if (!ready) return
         val current = story
         val url = current?.url ?: web.url ?: return
-        val entry = book(url) ?: return
+        val recent = historyItem(url)
+        val stored = book(url)
+        val entry = stored ?: recent ?: return
         if (current == null) {
             if (currentWeb != url) return
-            webBook = entry
+            webBook = stored
+            recent?.put("y", web.scrollY)
             entry.put("y", web.scrollY)
             web.evaluateJavascript("($positionScript)(null)") { raw ->
                 if (entry.optString("url") != url || currentWeb != url) return@evaluateJavascript
                 val position = runCatching { JSONObject(raw) }.getOrNull() ?: return@evaluateJavascript
                 entry.put("position", position)
+                recent?.put("position", position)
+                persistHistory()
                 persistBooks()
             }
         } else {
             val page = loaded ?: return
             val offset = currentOffset()
             val line = textView.layout?.getLineForOffset(offset) ?: 0
+            recent?.put("offset", offset)?.put("line", line + 1)
             entry.put("url", url).put("offset", offset).put("line", line + 1)
             val cache = getSharedPreferences("page_" + current.id, MODE_PRIVATE)
             if (cache.getString("url", null) != url || cache.getString("body", null) != page.body) {
@@ -566,7 +732,8 @@ class MainActivity : Activity() {
                     .putString("body", page.body).putBoolean("more", page.more).apply()
             }
         }
-        persistBooks()
+        persistHistory()
+        if (stored != null) persistBooks()
     }
 
     private fun bookmark() {
@@ -579,6 +746,7 @@ class MainActivity : Activity() {
         if (book(url) == null) {
             val entry = JSONObject().put("url", url).put("title", title)
             story?.let { entry.put("id", it.id) }
+            entry.put("recent",System.currentTimeMillis())
             books.put(entry)
             persistBooks()
         }
@@ -587,12 +755,12 @@ class MainActivity : Activity() {
     }
 
     private fun rename(entry: JSONObject) {
-        val input = EditText(this).apply {
+        val input = EditText(dialogContext).apply {
             setSingleLine()
             setText(entry.getString("title"))
             selectAll()
         }
-        val dialog = AlertDialog.Builder(this).setTitle("更改書名").setView(input)
+        val dialog = alert().setTitle("更改書名").setView(input)
             .setPositiveButton("儲存", null).setNegativeButton("取消", null)
             .setOnDismissListener { if (!isFinishing && !isDestroyed) shelf() }.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -600,6 +768,8 @@ class MainActivity : Activity() {
             if (name.isBlank() || name.contains("://")) input.error = "請輸入書名"
             else {
                 entry.put("title", name)
+                historyItem(entry.getString("url"))?.put("title", name)
+                persistHistory()
                 persistBooks()
                 dialog.dismiss()
             }
@@ -611,11 +781,13 @@ class MainActivity : Activity() {
     private fun shelf() {
         savePosition()
         val items = List(books.length()) { books.getJSONObject(books.length() - 1 - it) }
+            .sortedWith(compareByDescending<JSONObject> { it.optBoolean("pin") }
+                .thenByDescending { it.optLong("recent") })
         val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val dialog = AlertDialog.Builder(this).setTitle("我的書架")
+        val dialog = alert().setTitle("我的書架")
             .setView(ScrollView(this).apply { addView(rows) })
             .setNegativeButton("關閉", null).create()
-        fun action(label: String, block: () -> Unit) = Button(this).apply {
+        fun action(label: String, block: () -> Unit) = Button(dialogContext).apply {
             text = label
             textSize = 17f
             setOnClickListener { dialog.dismiss(); block() }
@@ -628,7 +800,37 @@ class MainActivity : Activity() {
         tools.cell(action("匯入") { document(false) })
         tools.cell(action("復原") { recover() }.apply { isEnabled = removed.length() > 0 })
         rows.addView(tools)
-        if (items.isEmpty()) rows.addView(TextView(this).apply {
+        val search = EditText(dialogContext).apply {
+            hint = "搜尋書名"
+            setSingleLine()
+            isFocusableInTouchMode = true
+        }
+        val filterBar = LinearLayout(this)
+        filterBar.addView(search, LinearLayout.LayoutParams(0,-2,1f))
+        filterBar.addView(action("閱讀紀錄") { showHistory() })
+        rows.addView(filterBar)
+        val matches = mutableListOf<Pair<String, View>>()
+        val noMatch = TextView(dialogContext).apply {
+            text = "找不到這本書"
+            textSize = 18f
+            visibility = View.GONE
+        }
+        rows.addView(noMatch)
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val query = s.toString().trim()
+                var count = 0
+                matches.forEach { (title, item) ->
+                    val hit = title.contains(query, true)
+                    item.visibility = if (hit) View.VISIBLE else View.GONE
+                    if (hit) count++
+                }
+                noMatch.visibility = if (count == 0 && query.isNotEmpty()) View.VISIBLE else View.GONE
+            }
+        })
+        if (items.isEmpty()) rows.addView(TextView(dialogContext).apply {
             text = "尚未加入小說。閱讀時按「存書籤」，或從備份匯入。"
             textSize = 19f
             setPadding(36, 36, 36, 36)
@@ -639,11 +841,19 @@ class MainActivity : Activity() {
             title.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
             title.textSize = 19f
             title.setOnLongClickListener { dialog.dismiss(); rename(entry); true }
-            rows.addView(title)
+            val group = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            matches.add(entry.getString("title") to group)
+            group.addView(title)
             val actions = LinearLayout(this)
+            val pinned = entry.optBoolean("pin")
+            actions.cell(action(if (pinned) "取消置頂" else "置頂") {
+                entry.put("pin", !pinned)
+                persistBooks()
+                shelf()
+            })
             actions.cell(action("改名") { rename(entry) })
             actions.cell(action("移除") {
-                AlertDialog.Builder(this).setTitle("移除這本書？")
+                alert().setTitle("移除這本書？")
                     .setMessage(entry.getString("title") + "\n可從書架復原最近移除的 20 本書。")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("確認移除") { _, _ ->
@@ -652,19 +862,21 @@ class MainActivity : Activity() {
                             books.remove(index)
                             if (webBook === entry) webBook = null
                             removed.put(entry)
-                            if (removed.length() > 20) removed.remove(0)
+                            if (removed.length() > 20) discardClip(removed.remove(0) as JSONObject)
                             persistBooks()
                         }
                     }.setOnDismissListener { if (!isDestroyed && !isFinishing) shelf() }.show()
             })
-            rows.addView(actions)
+            group.addView(actions)
+            rows.addView(group)
         }
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         dialog.show()
     }
 
     private fun recover() {
         val labels = Array(removed.length()) { removed.getJSONObject(removed.length()-1-it).getString("title") }
-        AlertDialog.Builder(this).setTitle("選擇要復原的書").setItems(labels) { _, i ->
+        alert().setTitle("選擇要復原的書").setItems(labels) { _, i ->
             val index = removed.length()-1-i
             val e = removed.getJSONObject(index)
             if (book(e.getString("url")) == null) {
@@ -678,8 +890,8 @@ class MainActivity : Activity() {
 
     private fun exportShelf() {
         if (books.length() == 0) return note("書架還是空的")
-        AlertDialog.Builder(this).setTitle("匯出書架")
-            .setMessage("備份含書名、網址、閱讀位置和短文字片段，不含整篇小說。檔案未加密，請存放在私人位置。")
+        alert().setTitle("匯出書架")
+            .setMessage("備份含書名、網址、閱讀位置、短文字片段及收藏的貼上文字全文。檔案未加密，請存放在私人位置。")
             .setPositiveButton("選擇位置") { _, _ -> document(true) }
             .setNegativeButton("取消", null).show()
     }
@@ -698,7 +910,13 @@ class MainActivity : Activity() {
         if (requestCode !in 61..62 || resultCode != RESULT_OK) return
         val uri = data?.data?.takeIf { it.scheme == "content" } ?: return
         val output = if (requestCode == 61) JSONObject().put("format", "MamaReader/1")
-            .put("books", books).toString().toByteArray() else null
+            .put("books", JSONArray(books.toString()).apply {
+                for (i in 0 until length()) {
+                    val item = getJSONObject(i)
+                    val page = Story.parse(Uri.parse(item.getString("url"))) ?: continue
+                    if (page.local) item.put("body",getSharedPreferences("page_" + page.id, MODE_PRIVATE).getString("body",""))
+                }
+            }).toString().toByteArray() else null
         Thread {
             val result = runCatching {
                 if (output != null) {
@@ -728,10 +946,20 @@ class MainActivity : Activity() {
                     else -> {
                         val additions = incoming.filter { book(it.getString("url")) == null }
                         val preview = additions.take(5).joinToString("\n") { it.getString("title") }
-                        AlertDialog.Builder(this).setTitle("匯入預覽")
+                        alert().setTitle("匯入預覽")
                             .setMessage("新增 ${additions.size} 本，重複 ${incoming.size-additions.size} 本。重複時保留手機進度。\n\n$preview")
                             .setNegativeButton("取消", null).setPositiveButton("確認匯入") { _, _ ->
-                                additions.forEach { if (book(it.getString("url")) == null) books.put(it) }
+                                additions.forEach { item ->
+                                    val url = item.getString("url")
+                                    if (book(url) == null) {
+                                        if (item.has("body")) {
+                                            getSharedPreferences("page_" + item.getString("id"), MODE_PRIVATE).edit()
+                                                .putString("url", url).putString("title", item.getString("title"))
+                                                .putString("body", item.remove("body") as String).apply()
+                                        }
+                                        books.put(item)
+                                    }
+                                }
                                 persistBooks()
                                 shelf()
                             }.show()
@@ -785,7 +1013,7 @@ class MainActivity : Activity() {
     }
 
     private fun showRest() {
-        val dialog = AlertDialog.Builder(this).setTitle("休息中")
+        val dialog = alert().setTitle("休息中")
             .setMessage("閱讀計時已暫停。\n喝口水，看看遠方，準備好了再繼續。")
             .setCancelable(false)
             .setPositiveButton("繼續閱讀") { _, _ ->
@@ -813,13 +1041,13 @@ class MainActivity : Activity() {
                 snapshot = runCatching { JSONObject(raw) }.getOrNull()
             }
         }
-        val message = TextView(this).apply {
+        val message = TextView(dialogContext).apply {
             textSize = 23f
             val pad = (22 * resources.displayMetrics.density).toInt()
             setPadding(pad, pad, pad, pad)
             text = "您已經看了 " + session / minute + " 分鐘囉！\n\n起來喝口水、伸伸懶腰，看看遠方，讓眼睛休息一下吧。\n\n累計閱讀 " + total / minute + " 分鐘"
         }
-        val dialog = AlertDialog.Builder(this)
+        val dialog = alert()
             .setView(ScrollView(this).apply { addView(message) })
             .setCancelable(false)
             .setPositiveButton("我知道了，休息一下") { _, _ ->
