@@ -29,7 +29,10 @@ def read(page):
     raise RuntimeError('Native text did not load')
 
 adb('install','app/build/outputs/apk/debug/app-debug.apk')
-adb('shell','am','start','-W','-n','tw.mama.reader.paper/tw.mama.reader.MainActivity')
+pkg='tw.mama.reader.shelf'
+def start():
+    adb('shell','am','start','-W','-n',pkg+'/tw.mama.reader.MainActivity')
+start()
 time.sleep(4)
 base='https://www.celebuzzz.com'
 for path in ['/article/0']:
@@ -40,6 +43,7 @@ for path in ['/article/0']:
     assert find('android.widget.EditText').get('text')==url
     tap(find('開啟'))
     first=read(1)
+    tap(find('存書籤'))
     assert '浮動廣告' not in first and 'shop.invalid' not in first
     adb('shell','input','tap',350,550)
     time.sleep(8)
@@ -58,4 +62,40 @@ for path in ['/article/0']:
             print('Passed scroll and next page',i+1)
             break
     else: raise RuntimeError('No next page')
+
+import json
+def progress():
+    xml=adb('exec-out','run-as',pkg,'cat','shared_prefs/reader.xml')
+    entries=json.loads(ET.fromstring(xml).find("./string[@name='books']").text)
+    assert len(entries)==1
+    return entries[0]
+
+adb('shell','input','swipe',w//2,int(h*.75),w//2,int(h*.3),650)
+time.sleep(2)
+tap(find('書架'))
+row=find('離線閱讀測試')
+assert not any('https://' in n.get('text') for n in ui())
+a,b,c,d=bounds(row)
+adb('shell','input','swipe',(a+c)//2,(b+d)//2,(a+c)//2,(b+d)//2,950)
+edit=find('android.widget.EditText')
+tap(edit)
+adb('shell','input','keyevent','KEYCODE_MOVE_END')
+adb('shell','input','text','Book')
+name=find('android.widget.EditText').get('text')
+assert 'Book' in name
+tap(find('儲存'))
+tap(find('關閉'))
+before=progress()
+assert before['offset']>0 and before['line']>1 and before['url'].endswith('?page=2')
+assert before['title']==name
+adb('shell','am','force-stop',pkg)
+start()
+read(2)
+tap(find('書架'))
+tap(find(name))
+read(2)
+time.sleep(1)
+after=progress()
+assert before==after,(before,after)
+print('Renamed and resumed page 2 at line',after['line'],'offset',after['offset'])
 

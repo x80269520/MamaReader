@@ -24,6 +24,11 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private var story: Story? = null
     private var storyTitle: String? = null
+    private var loaded: Story.Text? = null
+    private var ready = false
+    private val paper get() = findViewById<ScrollView>(R.id.paper)
+    private val saveLater = Runnable { savePosition() }
+    private var webTarget: String? = null
     private var generation = 0
     private val textView get() = findViewById<TextView>(R.id.storyText)
     private val palettes = listOf(
@@ -53,6 +58,15 @@ class MainActivity : Activity() {
         super.onCreate(state)
         setContentView(R.layout.activity_main)
         web = findViewById(R.id.web)
+        val scroll = View.OnScrollChangeListener { _, _, _, _, _ ->
+            if (ready) {
+                handler.removeCallbacks(saveLater)
+                handler.postDelayed(saveLater, 250)
+            }
+        }
+        paper.setOnScrollChangeListener(scroll)
+        paper.isSaveEnabled = false
+        web.setOnScrollChangeListener(scroll)
         palette = prefs.getInt("palette", 0).coerceIn(0, 2)
         zoom = prefs.getInt("zoom", 160).coerceIn(100, 250)
         total = prefs.getLong("total", 0L)
@@ -83,7 +97,18 @@ class MainActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                if (valid(url) && url == view.url) stylePage()
+                if (story != null || !valid(url) || url != view.url) return
+                stylePage()
+                if (webTarget == url) {
+                    val y = book(url)?.optInt("y") ?: 0
+                    web.postDelayed({
+                        if (story == null && web.url == url && webTarget == url) {
+                            web.scrollTo(0, y)
+                            webTarget = null
+                            ready = true
+                        }
+                    }, 350)
+                } else ready = true
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
@@ -92,7 +117,7 @@ class MainActivity : Activity() {
         }
         findViewById<Button>(R.id.mode).setOnClickListener {
             story?.let { current ->
-                showStory(current)
+                showStory(current, refresh = true)
                 return@setOnClickListener
             }
             clean = !clean
@@ -171,6 +196,9 @@ class MainActivity : Activity() {
             showStory(target)
             return
         }
+        savePosition()
+        ready = false
+        webTarget = url
         generation++
         story = null
         findViewById<View>(R.id.paper).visibility = View.GONE
@@ -181,7 +209,13 @@ class MainActivity : Activity() {
         web.loadUrl(url)
     }
 
-    private fun showStory(target: Story) {
+    private fun showStory(target: Story, refresh: Boolean = false) {
+        savePosition()
+        ready = false
+        loaded = null
+        webTarget = null
+        val saved = book(target.url)?.takeIf { it.optString("url") == target.url }
+        val offset = saved?.optInt("offset") ?: 0
         val ticket = ++generation
         story = target
         storyTitle = null
@@ -197,23 +231,33 @@ class MainActivity : Activity() {
         textView.text = "正在讀取第 ${target.page} 頁…"
         val next = findViewById<Button>(R.id.nextPage)
         next.visibility = View.GONE
+        fun display(result: Story.Text?) {
+            if (ticket != generation || isDestroyed || isFinishing) return
+            if (result == null) {
+                textView.text = "暫時讀不到正文，請按上方「重讀」。"
+                return
+            }
+            loaded = result
+            prefs.edit().putString("last", target.url).apply()
+            storyTitle = result.title + " · 第 ${target.page} 頁"
+            textView.text = "$storyTitle\n\n${result.body}"
+            if (result.more) {
+                next.visibility = View.VISIBLE
+                next.setOnClickListener { showStory(target.copy(page = target.page + 1)) }
+            }
+            restoreLine(offset, ticket)
+        }
+        val cache = getSharedPreferences("page_" + target.id, MODE_PRIVATE)
+        if (!refresh && saved != null && cache.getString("url", null) == target.url) {
+            val body = cache.getString("body", null)
+            if (!body.isNullOrEmpty()) {
+                display(Story.Text(cache.getString("title", null) ?: "小說", body, cache.getBoolean("more", false)))
+                return
+            }
+        }
         Thread {
             val result = runCatching { target.load() }.getOrNull()
-            runOnUiThread {
-                if (ticket != generation || isDestroyed || isFinishing) return@runOnUiThread
-                if (result == null) {
-                    textView.text = "暫時讀不到正文，請按上方「重讀」。"
-                    return@runOnUiThread
-                }
-                prefs.edit().putString("last", target.url).apply()
-                storyTitle = result.title + " · 第 ${target.page} 頁"
-                textView.text = "$storyTitle\n\n${result.body}"
-                if (result.more) {
-                    next.visibility = View.VISIBLE
-                    next.setOnClickListener { showStory(target.copy(page = target.page + 1)) }
-                }
-                paper.scrollTo(0, 0)
-            }
+            runOnUiThread { display(result) }
         }.start()
     }
 
@@ -242,9 +286,11 @@ class MainActivity : Activity() {
     }
 
     private fun resize(delta: Int) {
+        val offset = if (story != null && ready) currentOffset() else null
         zoom = (zoom + delta).coerceIn(100, 250)
         web.settings.textZoom = zoom
         textView.textSize = zoom * 0.17f
+        if (offset != null) restoreLine(offset, generation)
         prefs.edit().putInt("zoom", zoom).apply()
         note("字體 $zoom%")
     }
@@ -287,24 +333,112 @@ class MainActivity : Activity() {
         """.trimIndent(), null)
     }
 
-    private fun bookmark() {
-        if (story != null && storyTitle == null) return note("請等正文載入")
-        val url = story?.url ?: web.url?.takeIf { valid(it) } ?: return note("請先開啟小說")
-        val title = storyTitle ?: web.title?.takeIf { it.isNotBlank() } ?: url
-        val old = (0 until books.length()).firstOrNull { books.getJSONObject(it).getString("url") == url }
-        if (old != null) books.remove(old)
-        books.put(JSONObject().put("url", url).put("title", title))
+    private fun book(url: String): JSONObject? {
+        val id = Story.parse(Uri.parse(url))?.id
+        return (0 until books.length()).asSequence().map { books.getJSONObject(it) }
+            .firstOrNull { if (id != null) it.optString("id") == id else it.optString("url") == url }
+    }
+
+    private fun persistBooks() {
         prefs.edit().putString("books", books.toString()).apply()
-        note("已存到書架")
+    }
+
+    private fun currentOffset(): Int {
+        val layout = textView.layout ?: return 0
+        val y = paper.scrollY - textView.top - textView.totalPaddingTop
+        return layout.getLineStart(layout.getLineForVertical(y.coerceAtLeast(0)))
+    }
+
+    // Resolve the saved character after Android wraps the text for this screen and font.
+    private fun restoreLine(offset: Int, ticket: Int) {
+        ready = false
+        paper.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                paper.viewTreeObserver.removeOnPreDrawListener(this)
+                if (ticket != generation || story == null) return true
+                val layout = textView.layout ?: return true
+                val line = layout.getLineForOffset(offset.coerceIn(0, textView.length()))
+                paper.scrollTo(0, if (line == 0) 0 else
+                    textView.top + textView.totalPaddingTop + layout.getLineTop(line))
+                ready = true
+                savePosition()
+                return true
+            }
+        })
+        paper.requestLayout()
+    }
+
+    private fun savePosition() {
+        handler.removeCallbacks(saveLater)
+        if (!ready) return
+        val current = story
+        val url = current?.url ?: web.url ?: return
+        val entry = book(url) ?: return
+        if (current == null) {
+            entry.put("y", web.scrollY)
+        } else {
+            val page = loaded ?: return
+            val offset = currentOffset()
+            val line = textView.layout?.getLineForOffset(offset) ?: 0
+            entry.put("url", url).put("offset", offset).put("line", line + 1)
+            val cache = getSharedPreferences("page_" + current.id, MODE_PRIVATE)
+            if (cache.getString("url", null) != url || cache.getString("body", null) != page.body) {
+                cache.edit().putString("url", url).putString("title", page.title)
+                    .putString("body", page.body).putBoolean("more", page.more).apply()
+            }
+        }
+        persistBooks()
+    }
+
+    private fun bookmark() {
+        if (story != null && !ready) return note("請等正文載入")
+        val url = story?.url ?: web.url?.takeIf { valid(it) } ?: return note("請先開啟小說")
+        val title = (loaded?.takeIf { story != null }?.title ?: web.title.orEmpty())
+            .replace(Regex("""https?://\S+""", RegexOption.IGNORE_CASE), "").trim()
+            .ifBlank { "未命名小說 ${books.length() + 1}" }
+        if (book(url) == null) {
+            val entry = JSONObject().put("url", url).put("title", title)
+            story?.let { entry.put("id", it.id) }
+            books.put(entry)
+            persistBooks()
+        }
+        savePosition()
+        note("已存到書架，之後會自動記住進度")
+    }
+
+    private fun rename(entry: JSONObject) {
+        val input = EditText(this).apply {
+            setSingleLine()
+            setText(entry.getString("title"))
+            selectAll()
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("更改書名").setView(input)
+            .setPositiveButton("儲存", null).setNegativeButton("取消", null)
+            .setOnDismissListener { if (!isFinishing && !isDestroyed) shelf() }.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val name = input.text.toString().trim()
+            if (name.isBlank() || name.contains("://")) input.error = "請輸入書名"
+            else {
+                entry.put("title", name)
+                persistBooks()
+                dialog.dismiss()
+            }
+        }
     }
 
     private fun shelf() {
+        savePosition()
         if (books.length() == 0) return note("書架還是空的，點「存書籤」加入小說")
         val items = List(books.length()) { books.getJSONObject(books.length() - 1 - it) }
-        val labels = items.map { it.getString("title") + "\n" + it.getString("url") }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("我的書架").setItems(labels) { _, i ->
-            openPage(items[i].getString("url"))
-        }.setNegativeButton("關閉", null).show()
+        val labels = items.map { it.getString("title") }.toTypedArray()
+        val dialog = AlertDialog.Builder(this).setTitle("我的書架 · 長按改名")
+            .setItems(labels) { _, i -> openPage(items[i].getString("url")) }
+            .setNegativeButton("關閉", null).show()
+        dialog.listView.setOnItemLongClickListener { _, _, i, _ ->
+            dialog.dismiss()
+            rename(items[i])
+            true
+        }
     }
 
     private fun note(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -316,6 +450,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        savePosition()
         resumed = false
         stopClock()
         super.onPause()
@@ -373,6 +508,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(saveLater)
         reminder?.dismiss()
         web.destroy()
         super.onDestroy()
