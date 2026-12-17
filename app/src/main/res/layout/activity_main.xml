@@ -22,7 +22,7 @@
         </ScrollView>
         <TextView android:id="@+id/welcome" android:layout_width="match_parent" android:layout_height="match_parent"
             android:gravity="center" android:textSize="22sp" android:lineSpacingExtra="8dp"
-            android:text="媽媽小說閱讀器\n\n點「貼網址」開啟連結或貼文字\n點「書架」找回閱讀紀錄\n點「換底色」設定點擊翻頁"/>
+            android:text="媽媽小說閱讀器\n\n先複製小說連結\n再按右上角「貼網址」\n\n看過的書，按「書架」找"/>
         <ImageView android:id="@+id/previousFrame" android:visibility="gone"
             android:background="#F6EFE2" android:clickable="true" android:scaleType="fitXY"
             android:layout_width="match_parent" android:layout_height="match_parent"/>
@@ -30,8 +30,8 @@
             android:textSize="18sp" android:layout_width="match_parent" android:layout_height="wrap_content"/>
     </FrameLayout>
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
-        <Button style="@style/ReaderButton" android:id="@+id/smaller" android:text="字變小\n−15%" />
-        <Button style="@style/ReaderButton" android:id="@+id/larger" android:text="字變大\n+15%" />
+        <Button style="@style/ReaderButton" android:id="@+id/smaller" android:text="字變小" />
+        <Button style="@style/ReaderButton" android:id="@+id/larger" android:text="字變大" />
         <Button style="@style/ReaderButton" android:id="@+id/save" android:text="存書籤" />
         <Button style="@style/ReaderButton" android:id="@+id/shelf" android:text="書架" />
     </LinearLayout>

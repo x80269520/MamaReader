@@ -36,6 +36,7 @@ def launch():
 def row():
     return next(n for n in ui() if n.get('text').startswith('離線閱讀測試\n'))
 def remove():
+    tap(find('管理'))
     tap(find('移除'))
     tap(find('確認移除'))
     assert any('尚未加入' in n.get('text') for n in ui())
@@ -57,10 +58,12 @@ tap(find('書架'))
 assert row().get('text')==saved
 print('Signed upgrade retained shelf and position')
 remove()
+tap(find('管理'))
 tap(find('復原'))
 tap(find('離線閱讀測試'))
 assert row().get('text')==saved
 print('Remove and undo passed')
+tap(find('管理'))
 tap(find('匯出'))
 tap(find('選擇位置'))
 time.sleep(2)
@@ -69,6 +72,7 @@ tap(buttons[-1])
 time.sleep(3)
 tap(find('書架'))
 remove()
+tap(find('管理'))
 tap(find('匯入'))
 time.sleep(2)
 tap(next(n for n in ui() if 'MamaReader-books' in n.get('text')))

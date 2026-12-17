@@ -517,7 +517,7 @@ class MainActivity : Activity() {
             val url = extract(raw) ?: "https://$raw".takeIf {
                 raw.contains('.') && !raw.contains("://") && raw.none(Char::isWhitespace) && valid(it)
             }
-            if (url == null) input.error = "請輸入有效的網頁網址"
+            if (url == null) input.error = "請先複製小說連結，再按「貼網址」"
             else {
                 openPage(url)
                 dialog.dismiss()
@@ -526,8 +526,12 @@ class MainActivity : Activity() {
     }
 
     private fun resize(delta: Int) {
+        if (zoom + delta !in 100..250) {
+            note(if (delta > 0) "字已經最大了" else "字已經最小了")
+            return
+        }
         val offset = if (story != null && ready) currentOffset() else null
-        zoom = (zoom + delta).coerceIn(100, 250)
+        zoom += delta
         if (story == null && ready && web.url != null) {
             val url = web.url
             val ticket = generation
@@ -799,7 +803,8 @@ class MainActivity : Activity() {
             .sortedWith(compareByDescending<JSONObject> { it.optBoolean("pin") }
                 .thenByDescending { it.optLong("recent") })
         val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val dialog = alert().setTitle("我的書架")
+        val dialog = alert().setTitle("點書名繼續閱讀")
+            .setNeutralButton("管理", null)
             .setView(ScrollView(this).apply { addView(rows) })
             .setNegativeButton("關閉", null).create()
         fun action(label: String, block: () -> Unit) = Button(dialogContext).apply {
@@ -814,6 +819,8 @@ class MainActivity : Activity() {
         tools.cell(action("匯出") { exportShelf() })
         tools.cell(action("匯入") { document(false) })
         tools.cell(action("復原") { recover() }.apply { isEnabled = removed.length() > 0 })
+        val controls = mutableListOf<View>(tools)
+        tools.visibility = View.GONE
         rows.addView(tools)
         val search = EditText(dialogContext).apply {
             hint = "搜尋書名"
@@ -846,7 +853,7 @@ class MainActivity : Activity() {
             }
         })
         if (items.isEmpty()) rows.addView(TextView(dialogContext).apply {
-            text = "尚未加入小說。閱讀時按「存書籤」，或從備份匯入。"
+            text = "尚未加入小說。\n讀到喜歡的書，按「存書籤」就能放在這裡。"
             textSize = 19f
             setPadding(36, 36, 36, 36)
         })
@@ -854,7 +861,8 @@ class MainActivity : Activity() {
             val title = action(progressLabel(entry)) { openPage(entry.getString("url")) }
             title.isAllCaps = false
             title.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-            title.textSize = 19f
+            title.textSize = 21f
+            title.minHeight = (72 * resources.displayMetrics.density).toInt()
             title.setOnLongClickListener { dialog.dismiss(); rename(entry); true }
             val group = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             matches.add(entry.getString("title") to group)
@@ -882,11 +890,20 @@ class MainActivity : Activity() {
                         }
                     }.setOnDismissListener { if (!isDestroyed && !isFinishing) shelf() }.show()
             })
+            controls.add(actions)
+            actions.visibility = View.GONE
             group.addView(actions)
             rows.addView(group)
         }
         dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         dialog.show()
+        val manage = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+        manage.textSize = 18f
+        manage.setOnClickListener {
+            val show = tools.visibility == View.GONE
+            controls.forEach { it.visibility = if (show) View.VISIBLE else View.GONE }
+            manage.text = if (show) "完成" else "管理"
+        }
     }
 
     private fun recover() {
@@ -1029,7 +1046,7 @@ class MainActivity : Activity() {
 
     private fun showRest() {
         val dialog = alert().setTitle("休息中")
-            .setMessage("閱讀計時已暫停。\n喝口水，看看遠方，準備好了再繼續。")
+            .setMessage("喝口水，看看遠方。\n\n休息好了，按「繼續閱讀」回到剛才的地方。")
             .setCancelable(false)
             .setPositiveButton("繼續閱讀") { _, _ ->
                 resting = false
@@ -1060,7 +1077,7 @@ class MainActivity : Activity() {
             textSize = 23f
             val pad = (22 * resources.displayMetrics.density).toInt()
             setPadding(pad, pad, pad, pad)
-            text = "您已經看了 " + session / minute + " 分鐘囉！\n\n起來喝口水、伸伸懶腰，看看遠方，讓眼睛休息一下吧。\n\n累計閱讀 " + total / minute + " 分鐘"
+            text = "您已經看了 " + session / minute + " 分鐘囉！\n\n起來伸伸腰，讓眼睛休息一下吧。"
         }
         val dialog = alert()
             .setView(ScrollView(this).apply { addView(message) })

@@ -10,8 +10,8 @@ android {
         applicationId 'tw.mama.reader.stable'
         minSdk 24
         targetSdk 35
-        versionCode = (project.findProperty('readerCode') ?: '9').toInteger()
-        versionName '1.7'
+        versionCode = (project.findProperty('readerCode') ?: '10').toInteger()
+        versionName '1.8'
     }
     buildTypes { debug { applicationIdSuffix '.test' } }
     compileOptions {
