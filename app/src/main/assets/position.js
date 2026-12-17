@@ -1,4 +1,4 @@
-function position(saved) {
+function position(saved, cueOnly) {
   const root = document.querySelector('#chaptercontent,#chapterContent,#content,.chapter-content,.read-content,.novel-content,article,main') || document.body;
   if (!root) return null;
   const blocks = Array.from(root.querySelectorAll('p,.whitespace-pre-line,pre,blockquote,div'))
@@ -50,11 +50,13 @@ function position(saved) {
       range.setStart(n,lo); range.setEnd(n,lo+1);
       const box=range.getBoundingClientRect();
       if (!box.height) continue;
+      if (cueOnly) return {y:box.top/innerHeight,h:box.height/innerHeight};
       const start=Math.max(0,lo-20);
       return {ordinal,start,delta:lo-start,sample:n.data.slice(start,lo+44),inset:box.top/box.height};
     }
     return best;
   }
+  if (cueOnly) return locate(null);
   if (saved) {
     if (saved.mark && saved.top > 0) {
       const y = locate(saved.mark);

@@ -17,12 +17,14 @@
                     android:layout_height="wrap_content" android:lineSpacingMultiplier="1.55"
                     android:letterSpacing="0.04" android:autoLink="none" />
                 <Button android:id="@+id/nextPage" android:text="下一頁" android:textSize="22sp"
-                    android:layout_width="match_parent" android:layout_height="64dp"/>
+                    android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp"/>
             </LinearLayout>
         </ScrollView>
         <TextView android:id="@+id/welcome" android:layout_width="match_parent" android:layout_height="match_parent"
             android:gravity="center" android:textSize="22sp" android:lineSpacingExtra="8dp"
             android:text="媽媽小說閱讀器\n\n先複製小說連結\n再按右上角「貼網址」\n\n看過的書，按「書架」找"/>
+        <View android:id="@+id/lineCue" android:visibility="gone" android:importantForAccessibility="no"
+            android:layout_width="match_parent" android:layout_height="1dp"/>
         <ImageView android:id="@+id/previousFrame" android:visibility="gone"
             android:background="#F6EFE2" android:clickable="true" android:scaleType="fitXY"
             android:layout_width="match_parent" android:layout_height="match_parent"/>

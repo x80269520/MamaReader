@@ -121,7 +121,15 @@ class MainActivity : Activity() {
             (function(enabled) {
               if (window.mamaTap) document.removeEventListener('click', window.mamaTap, true);
               if (!enabled) return;
+              if (!window.mamaScrollGuard) {
+                window.mamaScrollGuard = true;
+                document.addEventListener('scroll',function(){window.mamaMoved=performance.now()},true);
+                document.addEventListener('touchstart',function(){
+                  window.mamaStopping = performance.now()-window.mamaMoved < 350;
+                },{capture:true,passive:true});
+              }
               window.mamaTap = function(e) {
+                if (window.mamaStopping || performance.now()-window.mamaMoved < 350) return;
                 if (!e.isTrusted || !e.detail || !e.target.closest || e.target.closest(
                   'a,button,input,textarea,label,select,summary,video,[role],[onclick],[contenteditable]')) return;
                 if (!e.target.closest('article,main,p,pre,blockquote,#content,.chapter-content') ||
@@ -137,11 +145,14 @@ class MainActivity : Activity() {
         """.trimIndent(), null)
     }
 
+    private var lastMovement = -1000L
+
     private fun nativeTaps() {
         val detector = android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: android.view.MotionEvent) = true
             override fun onSingleTapConfirmed(e: android.view.MotionEvent): Boolean {
                 if (!tapPages || !ready || story == null || !paper.isShown) return false
+                if (e.downTime - lastMovement < 350) return false
                 if (e.y + paper.scrollY > textView.bottom) return false
                 val dir = when {
                     e.y < paper.height / 3 -> -1
@@ -240,7 +251,9 @@ class MainActivity : Activity() {
         super.onCreate(state)
         setContentView(R.layout.activity_main)
         web = findViewById(R.id.web)
-        val scroll = View.OnScrollChangeListener { _, _, _, _, _ ->
+        val scroll = View.OnScrollChangeListener { source, _, _, _, _ ->
+            if (source === paper) lastMovement = SystemClock.uptimeMillis()
+            findViewById<View>(R.id.lineCue).visibility = View.GONE
             if (ready) {
                 handler.removeCallbacks(saveLater)
                 handler.postDelayed(saveLater, 250)
@@ -294,6 +307,11 @@ class MainActivity : Activity() {
                 if (story == null && valid(url)) {
                     if (failedUrl != null && failedUrl != url) clearFailure()
                     captureFrame()
+                    if (palette == 2 && clean) {
+                        web.alpha = 0f
+                        handler.removeCallbacks(reveal)
+                        handler.postDelayed(reveal, 3000)
+                    }
                     ready = false
                     handler.removeCallbacks(settle)
                 }
@@ -583,12 +601,15 @@ class MainActivity : Activity() {
         if (web.url != null) stylePage()
     }
 
+    private val reveal = Runnable { web.alpha = 1f }
+
     private fun stylePage() {
         if (story != null) return
         val (bg, fg) = palettes[palette]
         installWebTap()
         web.evaluateJavascript("($readerScript)($clean)", null)
         if (!clean) {
+            reveal.run()
             web.evaluateJavascript("document.getElementById('mama-reader-style')?.remove()", null)
             return
         }
@@ -606,7 +627,16 @@ class MainActivity : Activity() {
                 'line-height:1.9!important;letter-spacing:0.04em!important;font-family:sans-serif!important;}' +
                 'a[href]{text-decoration:underline!important;}';
             })();
-        """.trimIndent(), null)
+        """.trimIndent()) {
+            if (!isDestroyed && web.alpha == 0f) {
+                val page = web.url
+                web.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        if (!isDestroyed && page == web.url) reveal.run()
+                    }
+                })
+            }
+        }
     }
 
     private fun queueWebPage() {
@@ -755,6 +785,8 @@ class MainActivity : Activity() {
         if (stored != null) persistBooks()
     }
 
+    private val resetSave = Runnable { findViewById<Button>(R.id.save).text = "存書籤" }
+
     private fun bookmark() {
         if (story == null && !ready && web.url != null) return note("請等網頁載入")
         if (story != null && !ready) return note("請等正文載入")
@@ -770,7 +802,11 @@ class MainActivity : Activity() {
             persistBooks()
         }
         savePosition()
-        note("已存到書架，之後會自動記住進度")
+        val button = findViewById<Button>(R.id.save)
+        button.text = "已存好"
+        button.announceForAccessibility("已存到書架")
+        handler.removeCallbacks(resetSave)
+        handler.postDelayed(resetSave, 2200)
     }
 
     private fun rename(entry: JSONObject) {
@@ -1044,6 +1080,37 @@ class MainActivity : Activity() {
         handler.postDelayed(alarm, due - session)
     }
 
+    private fun markReadingLine() {
+        if (!ready || isDestroyed) return
+        val cue = findViewById<View>(R.id.lineCue)
+        fun highlight(top: Int, height: Int) {
+            if (height <= 0 || top + height <= 0) return
+            cue.animate().cancel()
+            cue.layoutParams = cue.layoutParams.apply { this.height = height }
+            cue.translationY = top.toFloat()
+            cue.setBackgroundColor(if (palette == 2) 0x42FFD670 else 0x38DA9100)
+            cue.visibility = View.VISIBLE
+            cue.alpha = 1f
+            cue.animate().alpha(0f).setStartDelay(850).setDuration(550)
+                .withEndAction { cue.visibility = View.GONE }.start()
+        }
+        if (story != null) {
+            val layout = textView.layout ?: return
+            val y = paper.scrollY - (textView.parent as View).paddingTop - textView.totalPaddingTop
+            val line = layout.getLineForVertical(y.coerceAtLeast(0))
+            val top = layout.getLineTop(line)
+            highlight(top - y, layout.getLineBottom(line) - top)
+        } else {
+            val url = web.url
+            val y = web.scrollY
+            web.evaluateJavascript("($positionScript)(null,true)") { raw ->
+                if (isDestroyed || story != null || web.url != url || web.scrollY != y) return@evaluateJavascript
+                val box = runCatching { JSONObject(raw) }.getOrNull() ?: return@evaluateJavascript
+                highlight((web.height * box.optDouble("y")).toInt(), (web.height * box.optDouble("h")).toInt())
+            }
+        }
+    }
+
     private fun showRest() {
         val dialog = alert().setTitle("休息中")
             .setMessage("喝口水，看看遠方。\n\n休息好了，按「繼續閱讀」回到剛才的地方。")
@@ -1051,6 +1118,7 @@ class MainActivity : Activity() {
             .setPositiveButton("繼續閱讀") { _, _ ->
                 resting = false
                 persistTime()
+                markReadingLine()
             }.create()
         reminder = dialog
         dialog.setOnDismissListener {
@@ -1109,6 +1177,8 @@ class MainActivity : Activity() {
         handler.removeCallbacks(settle)
         reminder?.dismiss()
         web.destroy()
+        handler.removeCallbacks(resetSave)
+        handler.removeCallbacks(reveal)
         super.onDestroy()
     }
 }

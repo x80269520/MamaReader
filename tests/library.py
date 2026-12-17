@@ -62,6 +62,7 @@ assert offset>0
 click_zone(.17)
 assert pref('history')[-1]['offset']<offset
 tap(find('存書籤'))
+assert any(n.get('text')=='已存好' for n in ui())
 share('Beta')
 tap(find('存書籤'))
 tap(find('書架'))
@@ -109,3 +110,16 @@ tap(find('關閉'))
 click_zone(.8)
 assert pref('history')[-1]['offset']==third
 print('Tap paging disabled successfully')
+try:
+    adb('shell','settings','put','system','font_scale','1.6')
+    time.sleep(3)
+    start()
+    time.sleep(2)
+    nodes=ui()
+    for label in ['貼網址','字變大','字變小','存書籤','書架']:
+        n=next(n for n in nodes if n.get('text')==label)
+        left,top,right,bottom=bounds(n)
+        assert right>left and bottom>top
+    print('Large font controls present')
+finally:
+    adb('shell','settings','put','system','font_scale','1.0')
