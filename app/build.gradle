@@ -6,13 +6,14 @@ android {
     namespace 'tw.mama.reader'
     compileSdk 35
     defaultConfig {
-        // The previous CI debug key is unavailable. Keep the original installation intact.
-        applicationId 'tw.mama.reader.anchor'
+        // Keep this identity and release certificate across all future updates.
+        applicationId 'tw.mama.reader.stable'
         minSdk 24
         targetSdk 35
-        versionCode 6
-        versionName '1.5'
+        versionCode (project.findProperty('readerCode') ?: '8').toInteger()
+        versionName '1.6'
     }
+    buildTypes { debug { applicationIdSuffix '.test' } }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

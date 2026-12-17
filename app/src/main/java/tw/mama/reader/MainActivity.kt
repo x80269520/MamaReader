@@ -28,6 +28,43 @@ class MainActivity : Activity() {
     private var ready = false
     private val paper get() = findViewById<ScrollView>(R.id.paper)
     private val saveLater = Runnable { savePosition() }
+    private var failedUrl: String? = null
+    private var previousFrame: android.graphics.Bitmap? = null
+    private val fallback get() = findViewById<ImageView>(R.id.previousFrame)
+
+    private fun captureFrame() {
+        if (!ready || web.width <= 0 || web.height <= 0 || !web.isShown) return
+        val frame = android.graphics.Bitmap.createBitmap(web.width, web.height, android.graphics.Bitmap.Config.RGB_565)
+        val canvas = android.graphics.Canvas(frame)
+        canvas.translate(-web.scrollX.toFloat(), -web.scrollY.toFloat())
+        web.draw(canvas)
+        previousFrame = frame
+    }
+
+    private fun clearFailure() {
+        failedUrl = null
+        fallback.setImageDrawable(null)
+        fallback.visibility = View.GONE
+        findViewById<View>(R.id.retry).visibility = View.GONE
+    }
+
+    private fun failed(url: String, message: String) {
+        if (story != null || !valid(url) || isDestroyed) return
+        handler.removeCallbacks(settle)
+        ready = false
+        failedUrl = url
+        fallback.setImageBitmap(previousFrame)
+        fallback.visibility = View.VISIBLE
+        findViewById<Button>(R.id.retry).apply {
+            visibility = View.VISIBLE
+            text = "$message · 點此重試"
+            setOnClickListener {
+                clearFailure()
+                if (currentWeb != null) web.loadUrl(url) else openPage(url)
+            }
+        }
+    }
+
     private var currentWeb: String? = null
     private var webBook: JSONObject? = null
     private val positionScript by lazy { assets.open("position.js").bufferedReader().use { it.readText() } }
@@ -50,6 +87,7 @@ class MainActivity : Activity() {
     private var session = 0L
     private var due = 35 * minute
     private var started: Long? = null
+    private var resting = false
     private var resumed = false
     private var reminder: AlertDialog? = null
     private val alarm = Runnable {
@@ -72,6 +110,7 @@ class MainActivity : Activity() {
         web.setOnScrollChangeListener(scroll)
         palette = prefs.getInt("palette", 0).coerceIn(0, 2)
         zoom = prefs.getInt("zoom", 160).coerceIn(100, 250)
+        resting = prefs.getBoolean("resting", false)
         total = prefs.getLong("total", 0L)
         session = prefs.getLong("session", 0L)
         due = prefs.getLong("due", 35 * minute)
@@ -89,7 +128,7 @@ class MainActivity : Activity() {
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (story != null || !valid(request.url.toString())) return true
-                if (reminder != null && request.isForMainFrame) return true
+                if ((resting || reminder != null) && request.isForMainFrame) return true
                 if (!request.isForMainFrame) return false
                 val host = request.url.host.orEmpty().lowercase()
                 if (host.contains("shopee") || host == "shp.ee" || host.endsWith(".shp.ee")) return true
@@ -100,21 +139,31 @@ class MainActivity : Activity() {
                 return clean && !request.hasGesture() && host != view.url?.let { Uri.parse(it).host }
             }
 
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                if (request.isForMainFrame) failed(request.url.toString(), "網頁載入失敗，請檢查連線")
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: android.webkit.WebResourceResponse) {
+                if (request.isForMainFrame) failed(request.url.toString(), "網站回應 ${response.statusCode}")
+            }
+
             override fun onPageStarted(view: WebView, url: String, icon: android.graphics.Bitmap?) {
                 if (story == null && valid(url)) {
+                    if (failedUrl != null && failedUrl != url) clearFailure()
+                    captureFrame()
                     ready = false
                     handler.removeCallbacks(settle)
                 }
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                if (story != null || !valid(url) || url != view.url) return
+                if (failedUrl != null || story != null || !valid(url) || url != view.url) return
                 stylePage()
                 queueWebPage()
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                if (story == null && valid(url) && url != currentWeb) queueWebPage()
+                if (failedUrl == null && story == null && valid(url) && url != currentWeb && view.progress == 100) queueWebPage()
             }
         }
         findViewById<Button>(R.id.mode).setOnClickListener {
@@ -156,7 +205,7 @@ class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        if (story == null) web.saveState(outState)
+        if (story == null && failedUrl == null) web.saveState(outState)
         super.onSaveInstanceState(outState)
     }
 
@@ -216,6 +265,7 @@ class MainActivity : Activity() {
     private fun openPage(input: String) {
         val url = sharedLink(input)
         if (!valid(url)) return
+        clearFailure()
         val uri = Uri.parse(url)
         if (Story.matches(uri)) {
             val target = Story.parse(uri) ?: return note("請貼上喵喵網的文章網址")
@@ -223,6 +273,7 @@ class MainActivity : Activity() {
             return
         }
         savePosition()
+        captureFrame()
         ready = false
         handler.removeCallbacks(settle)
         currentWeb = null
@@ -239,34 +290,35 @@ class MainActivity : Activity() {
 
     private fun showStory(target: Story, refresh: Boolean = false) {
         savePosition()
-        ready = false
-        loaded = null
-        handler.removeCallbacks(settle)
-        currentWeb = null
-        webBook = null
-        val saved = book(target.url)?.takeIf { it.optString("url") == target.url }
-        val offset = saved?.optInt("offset") ?: 0
         val ticket = ++generation
-        story = target
-        storyTitle = null
-        web.stopLoading()
-        web.loadUrl("about:blank")
-        web.onPause()
-        web.visibility = View.GONE
-        findViewById<View>(R.id.welcome).visibility = View.GONE
-        findViewById<Button>(R.id.mode).text = "重讀"
-        val paper = findViewById<ScrollView>(R.id.paper)
-        paper.visibility = View.VISIBLE
-        paper.scrollTo(0, 0)
-        textView.text = "正在讀取第 ${target.page} 頁…"
-        val next = findViewById<Button>(R.id.nextPage)
-        next.visibility = View.GONE
+        val saved = book(target.url)?.takeIf { it.optString("url") == target.url }
         fun display(result: Story.Text?) {
             if (ticket != generation || isDestroyed || isFinishing) return
             if (result == null) {
-                textView.text = "暫時讀不到正文，請按上方「重讀」。"
+                AlertDialog.Builder(this).setTitle("讀不到第 ${target.page} 頁")
+                    .setMessage("請檢查網路，或稍後再試。已保留原本的閱讀進度。")
+                    .setPositiveButton("重試") { _, _ -> showStory(target, true) }
+                    .setNegativeButton("取消", null).show()
                 return
             }
+            savePosition()
+            val offset = if (story == target && ready) currentOffset() else saved?.optInt("offset") ?: 0
+            ready = false
+            handler.removeCallbacks(settle)
+            currentWeb = null
+            webBook = null
+            clearFailure()
+            previousFrame = null
+            story = target
+            web.stopLoading()
+            web.loadUrl("about:blank")
+            web.onPause()
+            web.visibility = View.GONE
+            findViewById<View>(R.id.welcome).visibility = View.GONE
+            findViewById<Button>(R.id.mode).text = "重讀"
+            paper.visibility = View.VISIBLE
+            val next = findViewById<Button>(R.id.nextPage)
+            next.visibility = View.GONE
             loaded = result
             prefs.edit().putString("last", target.url).apply()
             storyTitle = result.title + " · 第 ${target.page} 頁"
@@ -402,7 +454,8 @@ class MainActivity : Activity() {
 
     private fun finishWebPage() {
         val url = web.url ?: return
-        if (story != null || !valid(url)) return
+        if (failedUrl != null || story != null || !valid(url)) return
+        previousFrame = null
         val entry = book(url) ?: webBook?.takeIf { follows(it, url) }
         currentWeb = url
         webBook = entry
@@ -421,7 +474,7 @@ class MainActivity : Activity() {
         if (pos != null) restoreWeb(pos) else web.scrollTo(0, entry.optInt("y"))
         val ticket = generation
         web.postDelayed({
-            if (ticket == generation && currentWeb == url && web.url == url && story == null) {
+            if (failedUrl == null && ticket == generation && currentWeb == url && web.url == url && story == null) {
                 ready = true
                 savePosition()
             }
@@ -455,7 +508,7 @@ class MainActivity : Activity() {
     }
 
     private fun persistBooks() {
-        prefs.edit().putString("books", books.toString()).apply()
+        prefs.edit().putString("books", books.toString()).putString("removed", removed.toString()).apply()
     }
 
     private fun currentOffset(): Int {
@@ -550,19 +603,139 @@ class MainActivity : Activity() {
         }
     }
 
+    private val removed by lazy { JSONArray(prefs.getString("removed", "[]") ?: "[]") }
+
     private fun shelf() {
         savePosition()
-        if (books.length() == 0) return note("書架還是空的，點「存書籤」加入小說")
         val items = List(books.length()) { books.getJSONObject(books.length() - 1 - it) }
-        val labels = items.map { progressLabel(it) }.toTypedArray()
-        val dialog = AlertDialog.Builder(this).setTitle("我的書架 · 長按改名")
-            .setItems(labels) { _, i -> openPage(items[i].getString("url")) }
-            .setNegativeButton("關閉", null).show()
-        dialog.listView.setOnItemLongClickListener { _, _, i, _ ->
-            dialog.dismiss()
-            rename(items[i])
-            true
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val dialog = AlertDialog.Builder(this).setTitle("我的書架")
+            .setView(ScrollView(this).apply { addView(rows) })
+            .setNegativeButton("關閉", null).create()
+        fun action(label: String, block: () -> Unit) = Button(this).apply {
+            text = label
+            textSize = 17f
+            setOnClickListener { dialog.dismiss(); block() }
         }
+        val tools = LinearLayout(this)
+        fun LinearLayout.cell(button: Button) {
+            addView(button, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        tools.cell(action("匯出") { exportShelf() })
+        tools.cell(action("匯入") { document(false) })
+        tools.cell(action("復原") { recover() }.apply { isEnabled = removed.length() > 0 })
+        rows.addView(tools)
+        if (items.isEmpty()) rows.addView(TextView(this).apply {
+            text = "尚未加入小說。閱讀時按「存書籤」，或從備份匯入。"
+            textSize = 19f
+            setPadding(36, 36, 36, 36)
+        })
+        items.forEach { entry ->
+            val title = action(progressLabel(entry)) { openPage(entry.getString("url")) }
+            title.isAllCaps = false
+            title.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+            title.textSize = 19f
+            title.setOnLongClickListener { dialog.dismiss(); rename(entry); true }
+            rows.addView(title)
+            val actions = LinearLayout(this)
+            actions.cell(action("改名") { rename(entry) })
+            actions.cell(action("移除") {
+                AlertDialog.Builder(this).setTitle("移除這本書？")
+                    .setMessage(entry.getString("title") + "\n可從書架復原最近移除的 20 本書。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("確認移除") { _, _ ->
+                        val index = (0 until books.length()).firstOrNull { books.getJSONObject(it) === entry }
+                        if (index != null) {
+                            books.remove(index)
+                            if (webBook === entry) webBook = null
+                            removed.put(entry)
+                            if (removed.length() > 20) removed.remove(0)
+                            persistBooks()
+                        }
+                    }.setOnDismissListener { if (!isDestroyed && !isFinishing) shelf() }.show()
+            })
+            rows.addView(actions)
+        }
+        dialog.show()
+    }
+
+    private fun recover() {
+        val labels = Array(removed.length()) { removed.getJSONObject(removed.length()-1-it).getString("title") }
+        AlertDialog.Builder(this).setTitle("選擇要復原的書").setItems(labels) { _, i ->
+            val index = removed.length()-1-i
+            val e = removed.getJSONObject(index)
+            if (book(e.getString("url")) == null) {
+                books.put(e)
+                removed.remove(index)
+                persistBooks()
+            } else note("這本書已在書架，保留目前進度")
+        }.setNegativeButton("取消", null)
+            .setOnDismissListener { if (!isDestroyed && !isFinishing) shelf() }.show()
+    }
+
+    private fun exportShelf() {
+        if (books.length() == 0) return note("書架還是空的")
+        AlertDialog.Builder(this).setTitle("匯出書架")
+            .setMessage("備份含書名、網址、閱讀位置和短文字片段，不含整篇小說。檔案未加密，請存放在私人位置。")
+            .setPositiveButton("選擇位置") { _, _ -> document(true) }
+            .setNegativeButton("取消", null).show()
+    }
+
+    private fun document(write: Boolean) {
+        val intent = Intent(if (write) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType(if (write) "application/json" else "*/*")
+        if (write) intent.putExtra(Intent.EXTRA_TITLE, "MamaReader-books.json")
+        try {
+            startActivityForResult(intent, if (write) 61 else 62)
+        } catch (_: android.content.ActivityNotFoundException) { note("找不到系統檔案選擇器") }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode !in 61..62 || resultCode != RESULT_OK) return
+        val uri = data?.data?.takeIf { it.scheme == "content" } ?: return
+        val output = if (requestCode == 61) JSONObject().put("format", "MamaReader/1")
+            .put("books", books).toString().toByteArray() else null
+        Thread {
+            val result = runCatching {
+                if (output != null) {
+                    require(output.size <= 8_388_608)
+                    checkNotNull(contentResolver.openOutputStream(uri,"wt")).use { it.write(output) }
+                    null
+                } else {
+                    val buffer = java.io.ByteArrayOutputStream()
+                    checkNotNull(contentResolver.openInputStream(uri)).use { stream ->
+                        val chunk = ByteArray(8192)
+                        while (true) {
+                            val n = stream.read(chunk)
+                            if (n < 0) break
+                            require(buffer.size() + n <= 8_388_608)
+                            buffer.write(chunk, 0, n)
+                        }
+                    }
+                    ShelfBackup.parse(buffer.toString("UTF-8"))
+                }
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                val incoming = result.getOrNull()
+                when {
+                    result.isFailure -> note(if (output == null) "匯入失敗，請選擇有效的書架備份（最多 8 MB）" else "匯出失敗，請檢查儲存空間")
+                    incoming == null -> note("已匯出書架")
+                    else -> {
+                        val additions = incoming.filter { book(it.getString("url")) == null }
+                        val preview = additions.take(5).joinToString("\n") { it.getString("title") }
+                        AlertDialog.Builder(this).setTitle("匯入預覽")
+                            .setMessage("新增 ${additions.size} 本，重複 ${incoming.size-additions.size} 本。重複時保留手機進度。\n\n$preview")
+                            .setNegativeButton("取消", null).setPositiveButton("確認匯入") { _, _ ->
+                                additions.forEach { if (book(it.getString("url")) == null) books.put(it) }
+                                persistBooks()
+                                shelf()
+                            }.show()
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun note(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -581,7 +754,7 @@ class MainActivity : Activity() {
     }
 
     private fun persistTime() {
-        prefs.edit().putLong("total", total).putLong("session", session).putLong("due", due).apply()
+        prefs.edit().putBoolean("resting", resting).putLong("total", total).putLong("session", session).putLong("due", due).apply()
     }
 
     private fun stopClock() {
@@ -596,12 +769,34 @@ class MainActivity : Activity() {
 
     private fun startClock() {
         if (!resumed || started != null || reminder != null) return
+        if (resting) {
+            showRest()
+            return
+        }
         if (session >= due) {
             showReminder()
             return
         }
         started = SystemClock.uptimeMillis()
         handler.postDelayed(alarm, due - session)
+    }
+
+    private fun showRest() {
+        val dialog = AlertDialog.Builder(this).setTitle("休息中")
+            .setMessage("閱讀計時已暫停。\n喝口水，看看遠方，準備好了再繼續。")
+            .setCancelable(false)
+            .setPositiveButton("繼續閱讀") { _, _ ->
+                resting = false
+                persistTime()
+            }.create()
+        reminder = dialog
+        dialog.setOnDismissListener {
+            reminder = null
+            if (!isFinishing && !isDestroyed) startClock()
+        }
+        dialog.show()
+        dialog.findViewById<TextView>(android.R.id.message)?.textSize = 22f
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).textSize = 22f
     }
 
     private fun showReminder() {
@@ -625,6 +820,7 @@ class MainActivity : Activity() {
             .setView(ScrollView(this).apply { addView(message) })
             .setCancelable(false)
             .setPositiveButton("我知道了，休息一下") { _, _ ->
+                resting = true
                 session = 0L
                 due = 35 * minute
             }

@@ -22,6 +22,44 @@ jobs:
           name: MamaReader-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+      - name: Build update pair
+        if: github.ref == 'refs/heads/main'
+        run: |
+          ./gradlew :app:assembleRelease -PreaderCode=7
+          cp app/build/outputs/apk/release/app-release-unsigned.apk earlier-unsigned.apk
+          ./gradlew :app:assembleRelease
+      - name: Sign and check release certificate
+        if: github.ref == 'refs/heads/main'
+        env:
+          SIGNING_DATA: ${{ secrets.MAMA_RELEASE_P12 }}
+          SIGNING_PASS: ${{ secrets.MAMA_RELEASE_PASSWORD }}
+        run: |
+          set -eu
+          umask 077
+          keyfile=$(mktemp)
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s' "$SIGNING_DATA" | tr -d '\r\n' | base64 --decode > "$keyfile"
+          unset SIGNING_DATA
+          export SIGNING_PASS=$(printf '%s' "$SIGNING_PASS" | tr -d '\r\n')
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          sign() {
+            "$signer" sign --ks "$keyfile" --ks-type PKCS12 --ks-pass env:SIGNING_PASS --out "$2" "$1"
+            "$signer" verify --print-certs "$2" | grep -i 'certificate SHA-256 digest: a9ebe45c38dd2e44cb5e86b0fa7d8e255308b84313ab4897b649d55cc610e5e4'
+          }
+          sign earlier-unsigned.apk earlier.apk
+          sign app/build/outputs/apk/release/app-release-unsigned.apk MamaReader.apk
+      - uses: actions/upload-artifact@v6
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: MamaReader-release
+          path: MamaReader.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: upgrade-fixture
+          path: earlier.apk
+          retention-days: 1
   verify:
     needs: debug
     runs-on: ubuntu-latest
@@ -29,13 +67,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [smoke.py, tests/reminder.py]
+        test: [smoke.py, tests/reminder.py, tests/upgrade.py]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
         with:
           name: MamaReader-debug
           path: app/build/outputs/apk/debug
+      - uses: actions/download-artifact@v5
+        if: matrix.test == 'tests/upgrade.py'
+        with:
+          pattern: '{MamaReader-release,upgrade-fixture}'
+          merge-multiple: true
       - name: Prepare Android smoke test
         run: |
           sudo chmod 666 /dev/kvm

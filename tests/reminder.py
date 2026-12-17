@@ -30,7 +30,7 @@ def read(page):
 
 adb('install','reader.apk')
 import os
-pkg=os.environ.get('READER_PACKAGE','tw.mama.reader.anchor')
+pkg=os.environ.get('READER_PACKAGE','tw.mama.reader.stable.test')
 def start():
     adb('shell','am','start','-W','-n',pkg+'/tw.mama.reader.MainActivity')
 from PIL import Image
@@ -85,6 +85,15 @@ for mode,url in [('paper','https://www.celebuzzz.com/article/0?page=2'),('web','
         assert any('35 分鐘囉' in n.get('text') for n in nodes)
         tap(next(n for n in nodes if n.get('text')==label))
         time.sleep(2)
+        if label.startswith('我') and pkg.endswith('.test'):
+            nodes=ui()
+            assert any(n.get('text')=='休息中' for n in nodes)
+            assert prefs().find("./boolean[@name='resting']").get('value')=='true'
+            time.sleep(4)
+            assert prefs().find("./long[@name='session']").get('value')=='0'
+            tap(find('繼續閱讀'))
+            time.sleep(2)
+            print('Rest paused until explicit resume',mode)
         after=screen()
         changed=sum(a!=b for a,b in zip(before,after))/len(before)
         tap(find('書架'))

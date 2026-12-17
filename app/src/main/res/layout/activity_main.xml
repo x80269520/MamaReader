@@ -23,6 +23,11 @@
         <TextView android:id="@+id/welcome" android:layout_width="match_parent" android:layout_height="match_parent"
             android:gravity="center" android:textSize="22sp" android:lineSpacingExtra="8dp"
             android:text="媽媽小說閱讀器\n\n點上方「貼網址」開始閱讀\n或從 Facebook、Chrome\n分享小說連結到這裡"/>
+        <ImageView android:id="@+id/previousFrame" android:visibility="gone"
+            android:background="#F6EFE2" android:clickable="true" android:scaleType="fitXY"
+            android:layout_width="match_parent" android:layout_height="match_parent"/>
+        <Button android:id="@+id/retry" android:visibility="gone" android:layout_gravity="bottom"
+            android:textSize="18sp" android:layout_width="match_parent" android:layout_height="wrap_content"/>
     </FrameLayout>
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
         <Button style="@style/ReaderButton" android:id="@+id/smaller" android:text="字變小\n−15%" />

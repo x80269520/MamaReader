@@ -29,7 +29,7 @@ def read(page):
     raise RuntimeError('Native text did not load')
 
 adb('install','app/build/outputs/apk/debug/app-debug.apk')
-pkg='tw.mama.reader.anchor'
+pkg='tw.mama.reader.stable.test'
 def start():
     adb('shell','am','start','-W','-n',pkg+'/tw.mama.reader.MainActivity')
 start()
@@ -106,6 +106,9 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from threading import Thread
 class Site(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith('/unavailable'):
+            self.send_error(503)
+            return
         chapter=2 if self.path.startswith('/second') else 1
         link='/second' if chapter==1 else '/second?page=2'
         label='次のエピソード' if chapter==1 else '다음화'
@@ -169,4 +172,11 @@ for i,host in enumerate(['l.facebook.com/l.php','l.instagram.com/','l.threads.ne
     xml=adb('exec-out','run-as',pkg,'cat','shared_prefs/reader.xml')
     assert ET.fromstring(xml).find("./string[@name='last']").text.endswith(path)
     print('Shared link passed',host)
+previous=web_progress()
+adb('shell','am','start','-W','-a','android.intent.action.VIEW','-d','http://127.0.0.1:18763/unavailable','-n',pkg+'/tw.mama.reader.MainActivity')
+time.sleep(3)
+assert any('503' in n.get('text') and '重試' in n.get('text') for n in ui())
+assert previous==web_progress()
+assert 'unavailable' not in adb('exec-out','run-as',pkg,'cat','shared_prefs/reader.xml').decode()
+print('HTTP failure preserved progress')
 
