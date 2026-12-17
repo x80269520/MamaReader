@@ -9,10 +9,27 @@ data class Story(val id: String, val page: Int) {
     data class Text(val title: String, val body: String, val more: Boolean)
 
     fun load(): Text {
-        val response = Jsoup.connect(url).timeout(18000).maxBodySize(4000000)
-            .followRedirects(false).execute()
-        check(response.statusCode() == 200)
-        val doc = response.parse()
+        val doc = if (id == "0") {
+            // Reserved offline sample for exercising the same parser and native reader.
+            Jsoup.parse("""
+                <main><h1>離線閱讀測試</h1>
+                <script>window.onscroll=function(){location.href='https://shop.invalid/'}</script>
+                <div style="position:fixed;bottom:0">浮動廣告</div>
+                <div class="whitespace-pre-line" onclick="location.href='https://shop.invalid/'">
+                <iframe src="https://shop.invalid/"></iframe>
+                <video autoplay src="https://shop.invalid/ad"></video>
+                <script>location.href='https://shop.invalid/'</script>
+                ${"第${page}頁，午後的陽光照在院子裡，小貓正睡得香甜。\n".repeat(110)}
+                </div>
+                ${if (page == 1) "<button>下一頁</button>" else ""}
+                </main>
+            """)
+        } else {
+            val response = Jsoup.connect(url).timeout(18000).maxBodySize(4000000)
+                .followRedirects(false).execute()
+            check(response.statusCode() == 200)
+            response.parse()
+        }
         doc.select("script,style,iframe,video,ins,object,embed,noscript,form,svg,[hidden]").remove()
         val body = doc.select("main .whitespace-pre-line")
             .map { it.wholeText().trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")

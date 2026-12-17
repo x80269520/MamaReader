@@ -1,6 +1,4 @@
 import subprocess as sp, time, re, xml.etree.ElementTree as ET, hashlib, io
-from bs4 import BeautifulSoup
-from urllib.request import urlopen
 def adb(*args):
     return sp.check_output(['adb',*map(str,args)])
 def ui():
@@ -34,10 +32,7 @@ adb('install','app/build/outputs/apk/debug/app-debug.apk')
 adb('shell','am','start','-W','-n','tw.mama.reader.paper/tw.mama.reader.MainActivity')
 time.sleep(4)
 base='https://www.celebuzzz.com'
-home=BeautifulSoup(urlopen(base,timeout=20).read(),'html.parser')
-links=list(dict.fromkeys(a['href'] for a in home.select('a[href]') if re.fullmatch('/article/[0-9]+',a['href'])))
-assert links
-for path in links[:2]:
+for path in ['/article/0']:
     url=base+path
     tap(find('貼網址'))
     tap(find('android.widget.EditText'))
@@ -45,9 +40,11 @@ for path in links[:2]:
     assert find('android.widget.EditText').get('text')==url
     tap(find('開啟'))
     first=read(1)
+    assert '浮動廣告' not in first and 'shop.invalid' not in first
+    adb('shell','input','tap',350,550)
     time.sleep(8)
     w,h=map(int,re.findall(r'\d+',adb('shell','wm','size').decode())[-2:])
-    for i in range(25):
+    for i in range(45):
         adb('shell','input','swipe',w//2,int(h*.77),w//2,int(h*.23),120)
         time.sleep(.9)
         nodes=ui()

@@ -25,7 +25,6 @@ jobs:
       - name: Prepare Android smoke test
         run: |
           sudo chmod 666 /dev/kvm
-          python3 -m pip install beautifulsoup4
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
