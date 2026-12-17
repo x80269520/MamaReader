@@ -2,7 +2,8 @@
     android:id="@+id/root" android:orientation="vertical" android:fitsSystemWindows="true"
     android:layout_width="match_parent" android:layout_height="match_parent">
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
-        <Button style="@style/ReaderButton" android:id="@+id/back" android:text="← 上一頁" />
+        <Button style="@style/ReaderButton" android:id="@+id/back" android:text="上一頁" />
+        <Button style="@style/ReaderButton" android:id="@+id/mode" android:text="看原文" />
         <Button style="@style/ReaderButton" android:id="@+id/themeButton" android:text="換底色" />
         <Button style="@style/ReaderButton" android:id="@+id/paste" android:text="貼網址" />
     </LinearLayout>

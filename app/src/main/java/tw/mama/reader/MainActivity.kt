@@ -29,6 +29,8 @@ class MainActivity : Activity() {
     )
     private var palette = 0
     private var zoom = 160
+    private var clean = true
+    private val readerScript by lazy { assets.open("reader.js").bufferedReader().use { it.readText() } }
     private val books by lazy { JSONArray(prefs.getString("books", "[]") ?: "[]") }
     private val handler = Handler(Looper.getMainLooper())
     private val minute = 60_000L
@@ -60,6 +62,10 @@ class MainActivity : Activity() {
             textZoom = zoom
         }
         web.webViewClient = object : WebViewClient() {
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                if (valid(url)) stylePage()
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
                 !valid(request.url.toString())
 
@@ -70,6 +76,11 @@ class MainActivity : Activity() {
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                 if (valid(url)) prefs.edit().putString("last", url).apply()
             }
+        }
+        findViewById<Button>(R.id.mode).setOnClickListener {
+            clean = !clean
+            (it as Button).text = if (clean) "看原文" else "純文字"
+            stylePage()
         }
         findViewById<Button>(R.id.back).setOnClickListener {
             if (web.canGoBack()) web.goBack() else note("已經是第一頁了")
@@ -172,7 +183,7 @@ class MainActivity : Activity() {
         val (bg, fg) = palettes[palette]
         findViewById<View>(R.id.root).setBackgroundColor(Color.parseColor(bg))
         web.setBackgroundColor(Color.parseColor(bg))
-        for (id in listOf(R.id.welcome, R.id.back, R.id.themeButton, R.id.paste,
+        for (id in listOf(R.id.welcome, R.id.back, R.id.mode, R.id.themeButton, R.id.paste,
             R.id.smaller, R.id.larger, R.id.save, R.id.shelf)) {
             findViewById<TextView>(id).setTextColor(Color.parseColor(fg))
         }
@@ -181,6 +192,11 @@ class MainActivity : Activity() {
 
     private fun stylePage() {
         val (bg, fg) = palettes[palette]
+        web.evaluateJavascript("($readerScript)($clean)", null)
+        if (!clean) {
+            web.evaluateJavascript("document.getElementById('mama-reader-style')?.remove()", null)
+            return
+        }
         web.evaluateJavascript("""
             (function(){
               var s=document.getElementById('mama-reader-style');
