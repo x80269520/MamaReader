@@ -1,12 +1,12 @@
 name: Test installed reader
 on:
   workflow_dispatch:
-  push:
-    paths: ['tests/reminder.py', '.github/workflows/check-reader.yml']
 permissions:
   contents: read
 jobs:
   check:
+    env:
+      READER_PACKAGE: tw.mama.reader.chapters
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

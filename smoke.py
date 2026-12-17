@@ -29,7 +29,7 @@ def read(page):
     raise RuntimeError('Native text did not load')
 
 adb('install','app/build/outputs/apk/debug/app-debug.apk')
-pkg='tw.mama.reader.chapters'
+pkg='tw.mama.reader.anchor'
 def start():
     adb('shell','am','start','-W','-n',pkg+'/tw.mama.reader.MainActivity')
 start()
@@ -108,7 +108,7 @@ class Site(BaseHTTPRequestHandler):
     def do_GET(self):
         chapter=2 if self.path.startswith('/second') else 1
         link='/second' if chapter==1 else '/second?page=2'
-        label='下一章' if chapter==1 else '下一頁'
+        label='次のエピソード' if chapter==1 else '다음화'
         body=''.join(f'<p>第{i}段，午後的陽光照在院子裡，小貓正睡得香甜。</p>' for i in range(90))
         data=f'''<meta charset="utf-8"><meta name="viewport" content="width=device-width">
         <title>春日故事</title><article><a href="{link}" style="display:block;padding:15px">{label}</a>
@@ -155,4 +155,18 @@ time.sleep(3)
 returned=web_progress()['position']
 assert returned['index']==saved['index'] and abs(returned['lines']-saved['lines'])<0.15
 print('Web chapter, pagination and two independent books passed',returned['index']+1)
+tap(next(n for n in ui() if n.get('resource-id').endswith(':id/larger')))
+resized=web_progress()['position']
+assert resized['mark']['ordinal']==returned['mark']['ordinal']
+print('Font resize retained the text node')
+from urllib.parse import quote
+for i,host in enumerate(['l.facebook.com/l.php','l.instagram.com/','l.threads.net/','l.messenger.com/l.php']):
+    path='/shared'+str(i)
+    wrapped='https://'+host+'?u='+quote('http://127.0.0.1:18763'+path,safe='')
+    adb('shell','am','start','-W','-a','android.intent.action.SEND','-t','text/plain','--es',
+        'android.intent.extra.TEXT',wrapped,'-n',pkg+'/tw.mama.reader.MainActivity')
+    time.sleep(3)
+    xml=adb('exec-out','run-as',pkg,'cat','shared_prefs/reader.xml')
+    assert ET.fromstring(xml).find("./string[@name='last']").text.endswith(path)
+    print('Shared link passed',host)
 

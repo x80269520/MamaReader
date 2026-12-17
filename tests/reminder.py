@@ -29,7 +29,8 @@ def read(page):
     raise RuntimeError('Native text did not load')
 
 adb('install','reader.apk')
-pkg='tw.mama.reader.chapters'
+import os
+pkg=os.environ.get('READER_PACKAGE','tw.mama.reader.anchor')
 def start():
     adb('shell','am','start','-W','-n',pkg+'/tw.mama.reader.MainActivity')
 from PIL import Image

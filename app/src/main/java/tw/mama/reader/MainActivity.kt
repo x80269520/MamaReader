@@ -89,6 +89,7 @@ class MainActivity : Activity() {
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (story != null || !valid(request.url.toString())) return true
+                if (reminder != null && request.isForMainFrame) return true
                 if (!request.isForMainFrame) return false
                 val host = request.url.host.orEmpty().lowercase()
                 if (host.contains("shopee") || host == "shp.ee" || host.endsWith(".shp.ee")) return true
@@ -170,15 +171,38 @@ class MainActivity : Activity() {
         return uri.scheme?.lowercase() in listOf("http", "https") && !uri.host.isNullOrBlank()
     }
 
+    private fun sharedLink(input: String): String {
+        var url = input
+        repeat(3) {
+            val uri = Uri.parse(url)
+            val host = uri.host?.lowercase() ?: return url
+            val field = when {
+                host in setOf("l.facebook.com", "lm.facebook.com", "m.facebook.com", "www.facebook.com", "facebook.com")
+                    && uri.path == "/l.php" -> "u"
+                host in setOf("l.instagram.com", "l.threads.net", "l.threads.com") -> "u"
+                host == "l.messenger.com" && uri.path == "/l.php" -> "u"
+                host == "www.google.com" && uri.path == "/url" -> if (uri.getQueryParameter("url") != null) "url" else "q"
+                else -> return url
+            }
+            val target = uri.getQueryParameter(field) ?: return url
+            if (!valid(target) || Uri.parse(target).userInfo != null) return url
+            url = target
+        }
+        return url
+    }
+
     private fun extract(text: String): String? =
         Regex("""https?://[^\s<>"「」]+""", RegexOption.IGNORE_CASE).findAll(text)
-            .map { it.value.trimEnd('。', '，', '！', '）', '》') }.firstOrNull { valid(it) }
+            .map { it.value.trimEnd('。', '，', '！', '）', '》') }.filter { valid(it) }.map { sharedLink(it) }.firstOrNull()
 
     private fun receive(source: Intent): Boolean {
         if (source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return false
         val url = when (source.action) {
             Intent.ACTION_VIEW -> source.dataString?.takeIf { valid(it) }
             Intent.ACTION_SEND -> extract(source.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty())
+                ?: source.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.let {
+                    extract(it.text?.toString().orEmpty()) ?: it.uri?.toString()?.takeIf { u -> valid(u) }
+                }
             else -> return false
         }
         if (url == null) {
@@ -189,7 +213,8 @@ class MainActivity : Activity() {
         return true
     }
 
-    private fun openPage(url: String) {
+    private fun openPage(input: String) {
+        val url = sharedLink(input)
         if (!valid(url)) return
         val uri = Uri.parse(url)
         if (Story.matches(uri)) {
@@ -293,7 +318,18 @@ class MainActivity : Activity() {
     private fun resize(delta: Int) {
         val offset = if (story != null && ready) currentOffset() else null
         zoom = (zoom + delta).coerceIn(100, 250)
-        web.settings.textZoom = zoom
+        if (story == null && ready && web.url != null) {
+            val url = web.url
+            val ticket = generation
+            web.evaluateJavascript("($positionScript)(null)") { raw ->
+                if (url != web.url || ticket != generation || isDestroyed) return@evaluateJavascript
+                val pos = runCatching { JSONObject(raw) }.getOrNull()
+                web.settings.textZoom = zoom
+                if (pos != null) web.postDelayed({
+                    if (!isDestroyed && ticket == generation && url == web.url) restoreWeb(pos)
+                }, 200)
+            }
+        } else web.settings.textZoom = zoom
         textView.textSize = zoom * 0.17f
         if (offset != null) restoreLine(offset, generation)
         prefs.edit().putInt("zoom", zoom).apply()
@@ -351,7 +387,7 @@ class MainActivity : Activity() {
         val links = entry.optJSONObject("position")?.optJSONArray("links")
         if (links != null && (0 until links.length()).any { links.optString(it) == url }) return true
         // Numeric pagination is safe to group only with a stable book identifier.
-        val paging = setOf("page", "p", "chapter", "chapter_id", "chapterId", "chapterid", "cid")
+        val paging = setOf("page", "p", "chapter", "chapter_id", "chapterId", "chapterid", "cid", "volumeNo", "episodeNo")
         fun stable(uri: Uri) = uri.queryParameterNames.filterNot { it in paging }
             .associateWith { uri.getQueryParameters(it) }
         if (old.path == next.path && stable(old) == stable(next) &&
@@ -382,12 +418,7 @@ class MainActivity : Activity() {
             web.scrollTo(0, 0)
         }
         val pos = entry.optJSONObject("position")
-        if (pos != null) {
-            val anchor = JSONObject().put("index", pos.optInt("index"))
-                .put("key", pos.optString("key")).put("lines", pos.optDouble("lines", 0.0))
-                .put("top", pos.optDouble("top", 0.0))
-            web.evaluateJavascript("($positionScript)($anchor)", null)
-        } else web.scrollTo(0, entry.optInt("y"))
+        if (pos != null) restoreWeb(pos) else web.scrollTo(0, entry.optInt("y"))
         val ticket = generation
         web.postDelayed({
             if (ticket == generation && currentWeb == url && web.url == url && story == null) {
@@ -395,6 +426,13 @@ class MainActivity : Activity() {
                 savePosition()
             }
         }, 220)
+    }
+
+    private fun restoreWeb(pos: JSONObject) {
+        val anchor = JSONObject().put("index", pos.optInt("index"))
+            .put("key", pos.optString("key")).put("lines", pos.optDouble("lines", 0.0))
+            .put("top", pos.optDouble("top", 0.0)).put("mark", pos.optJSONObject("mark"))
+        web.evaluateJavascript("($positionScript)($anchor)", null)
     }
 
     private fun progressLabel(entry: JSONObject): String {
@@ -567,6 +605,16 @@ class MainActivity : Activity() {
     }
 
     private fun showReminder() {
+        savePosition()
+        val ticket = generation
+        val originalY = paper.scrollY
+        val originalUrl = currentWeb
+        var snapshot: JSONObject? = null
+        if (story == null && ready && originalUrl != null) {
+            web.evaluateJavascript("($positionScript)(null)") { raw ->
+                snapshot = runCatching { JSONObject(raw) }.getOrNull()
+            }
+        }
         val message = TextView(this).apply {
             textSize = 23f
             val pad = (22 * resources.displayMetrics.density).toInt()
@@ -585,6 +633,10 @@ class MainActivity : Activity() {
         reminder = dialog
         dialog.setOnDismissListener {
             reminder = null
+            if (ticket == generation && ready && !isFinishing && !isDestroyed) {
+                if (story != null) paper.scrollTo(0, originalY)
+                else if (originalUrl == web.url) snapshot?.let { restoreWeb(it) }
+            }
             persistTime()
             startClock()
         }
