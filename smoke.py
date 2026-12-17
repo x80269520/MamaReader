@@ -162,7 +162,7 @@ assert returned['index']==saved['index'] and abs(returned['lines']-saved['lines'
 print('Web chapter, pagination and two independent books passed',returned['index']+1)
 tap(next(n for n in ui() if n.get('resource-id').endswith(':id/larger')))
 resized=web_progress()['position']
-assert resized['mark']['ordinal']==returned['mark']['ordinal']
+assert resized['mark']['ordinal']==returned['mark']['ordinal'], (returned['mark'],resized['mark'])
 print('Font resize retained the text node')
 from urllib.parse import quote
 for i,host in enumerate(['l.facebook.com/l.php','l.instagram.com/','l.threads.net/','l.messenger.com/l.php']):

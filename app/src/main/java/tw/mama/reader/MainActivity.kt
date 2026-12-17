@@ -535,9 +535,18 @@ class MainActivity : Activity() {
                 if (url != web.url || ticket != generation || isDestroyed) return@evaluateJavascript
                 val pos = runCatching { JSONObject(raw) }.getOrNull()
                 web.settings.textZoom = zoom
-                if (pos != null) web.postDelayed({
-                    if (!isDestroyed && ticket == generation && url == web.url) restoreWeb(pos)
-                }, 200)
+                if (pos != null) {
+                    // A partly clipped line can vanish after reflow. Align its first
+                    // visible character to the top, then save the new geometry.
+                    pos.optJSONObject("mark")?.put("inset", 0)
+                    web.postDelayed({
+                        if (!isDestroyed && ticket == generation && url == web.url && ready) {
+                            restoreWeb(pos)
+                            handler.removeCallbacks(saveLater)
+                            handler.postDelayed(saveLater, 280)
+                        }
+                    }, 300)
+                }
             }
         } else web.settings.textZoom = zoom
         textView.textSize = zoom * 0.17f
