@@ -101,7 +101,13 @@ class MainActivity : Activity() {
     }
 
     private fun tapSettings() {
-        alert().setTitle("點擊翻頁").setMessage("點正文上方 1/3 往前，下方 1/3 往後。中間留給正常操作，仍可滑動。")
+        val hint = TextView(dialogContext).apply {
+            text = "點擊翻頁\n點正文上方往前，下方往後。中間留給正常操作，仍可滑動。"
+            textSize = 19f
+            val inset = (20 * resources.displayMetrics.density).toInt()
+            setPadding(inset, inset, inset, 0)
+        }
+        alert().setCustomTitle(hint)
             .setSingleChoiceItems(arrayOf("開啟", "關閉"), if (tapPages) 0 else 1) { d, i ->
                 tapPages = i == 0
                 prefs.edit().putBoolean("tapPages", tapPages).apply()

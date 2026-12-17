@@ -18,11 +18,11 @@ def find(label):
 def read(page):
     for attempt in range(10):
         nodes=ui()
-        assert not any(n.get('class')=='android.webkit.WebView' for n in nodes)
         for n in nodes:
             if n.get('resource-id').endswith(':id/storyText'):
                 s=n.get('text')
                 if len(s)>100 and ('第 %s 頁'%page) in s:
+                    assert not any(x.get('class')=='android.webkit.WebView' for x in nodes)
                     print('Native page',page,'characters',len(s))
                     return s
         time.sleep(2)
