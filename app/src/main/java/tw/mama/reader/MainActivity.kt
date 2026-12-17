@@ -33,11 +33,14 @@ class MainActivity : Activity() {
     private val fallback get() = findViewById<ImageView>(R.id.previousFrame)
 
     private fun captureFrame() {
-        if (!ready || web.width <= 0 || web.height <= 0 || !web.isShown) return
-        val frame = android.graphics.Bitmap.createBitmap(web.width, web.height, android.graphics.Bitmap.Config.RGB_565)
+        if (!ready) return
+        val source = if (story == null) web else paper
+        if (source.width <= 0 || source.height <= 0 || !source.isShown) return
+        val frame = android.graphics.Bitmap.createBitmap(source.width, source.height, android.graphics.Bitmap.Config.RGB_565)
         val canvas = android.graphics.Canvas(frame)
-        canvas.translate(-web.scrollX.toFloat(), -web.scrollY.toFloat())
-        web.draw(canvas)
+        canvas.drawColor(Color.parseColor(palettes[palette].first))
+        canvas.translate(-source.scrollX.toFloat(), -source.scrollY.toFloat())
+        source.draw(canvas)
         previousFrame = frame
     }
 

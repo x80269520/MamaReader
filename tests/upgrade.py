@@ -76,4 +76,3 @@ time.sleep(2)
 tap(find('確認匯入'))
 assert row().get('text')==saved
 print('Document export and import retained progress')
-
