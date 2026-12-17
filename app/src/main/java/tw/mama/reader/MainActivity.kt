@@ -1,0 +1,290 @@
+package tw.mama.reader
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipboardManager
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.InputType
+import android.view.View
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.*
+import org.json.JSONArray
+import org.json.JSONObject
+
+class MainActivity : Activity() {
+    private val prefs by lazy { getSharedPreferences("reader", MODE_PRIVATE) }
+    private lateinit var web: WebView
+    private val palettes = listOf(
+        "#F6EFE2" to "#2C2623",
+        "#E6EFE3" to "#233024",
+        "#1E1E1E" to "#D8CFC2"
+    )
+    private var palette = 0
+    private var zoom = 160
+    private val books by lazy { JSONArray(prefs.getString("books", "[]") ?: "[]") }
+    private val handler = Handler(Looper.getMainLooper())
+    private val minute = 60_000L
+    private var total = 0L
+    private var session = 0L
+    private var due = 35 * minute
+    private var started: Long? = null
+    private var resumed = false
+    private var reminder: AlertDialog? = null
+    private val alarm = Runnable {
+        stopClock()
+        startClock()
+    }
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        setContentView(R.layout.activity_main)
+        web = findViewById(R.id.web)
+        palette = prefs.getInt("palette", 0).coerceIn(0, 2)
+        zoom = prefs.getInt("zoom", 160).coerceIn(100, 250)
+        total = prefs.getLong("total", 0L)
+        session = prefs.getLong("session", 0L)
+        due = prefs.getLong("due", 35 * minute)
+        with(web.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            textZoom = zoom
+        }
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+                !valid(request.url.toString())
+
+            override fun onPageFinished(view: WebView, url: String) {
+                if (valid(url) && url == view.url) stylePage()
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                if (valid(url)) prefs.edit().putString("last", url).apply()
+            }
+        }
+        findViewById<Button>(R.id.back).setOnClickListener {
+            if (web.canGoBack()) web.goBack() else note("已經是第一頁了")
+        }
+        findViewById<Button>(R.id.themeButton).setOnClickListener {
+            AlertDialog.Builder(this).setTitle("選擇護眼底色")
+                .setSingleChoiceItems(arrayOf("護眼米黃", "柔和豆沙綠", "夜間暗色"), palette) { dialog, index ->
+                    palette = index
+                    prefs.edit().putInt("palette", index).apply()
+                    applyColors()
+                    dialog.dismiss()
+                }.show()
+        }
+        findViewById<Button>(R.id.paste).setOnClickListener { paste() }
+        findViewById<Button>(R.id.smaller).setOnClickListener { resize(-15) }
+        findViewById<Button>(R.id.larger).setOnClickListener { resize(15) }
+        findViewById<Button>(R.id.save).setOnClickListener { bookmark() }
+        findViewById<Button>(R.id.shelf).setOnClickListener { shelf() }
+        applyColors()
+        if (state != null && web.restoreState(state) != null) {
+            findViewById<View>(R.id.welcome).visibility = View.GONE
+        } else if (state != null || !receive(intent)) {
+            prefs.getString("last", null)?.let { openPage(it) }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        web.saveState(outState)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        receive(intent)
+    }
+
+    private fun valid(url: String): Boolean {
+        val uri = Uri.parse(url)
+        return uri.scheme?.lowercase() in listOf("http", "https") && !uri.host.isNullOrBlank()
+    }
+
+    private fun extract(text: String): String? =
+        Regex("""https?://[^\s<>"「」]+""", RegexOption.IGNORE_CASE).findAll(text)
+            .map { it.value.trimEnd('。', '，', '！', '）', '》') }.firstOrNull { valid(it) }
+
+    private fun receive(source: Intent): Boolean {
+        if (source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return false
+        val url = when (source.action) {
+            Intent.ACTION_VIEW -> source.dataString?.takeIf { valid(it) }
+            Intent.ACTION_SEND -> extract(source.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty())
+            else -> return false
+        }
+        if (url == null) {
+            note("找不到網址，請分享含有連結的文字")
+            return false
+        }
+        openPage(url)
+        return true
+    }
+
+    private fun openPage(url: String) {
+        if (!valid(url)) return
+        findViewById<View>(R.id.welcome).visibility = View.GONE
+        web.loadUrl(url)
+    }
+
+    private fun paste() {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+        val input = EditText(this).apply {
+            hint = "https://…"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(extract(text).orEmpty())
+            selectAll()
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("貼上或輸入小說網址").setView(input)
+            .setNegativeButton("取消", null).setPositiveButton("開啟", null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val raw = input.text.toString().trim()
+            val url = extract(raw) ?: "https://$raw".takeIf {
+                raw.contains('.') && !raw.contains("://") && raw.none(Char::isWhitespace) && valid(it)
+            }
+            if (url == null) input.error = "請輸入有效的網頁網址"
+            else {
+                openPage(url)
+                dialog.dismiss()
+            }
+        }
+    }
+
+    private fun resize(delta: Int) {
+        zoom = (zoom + delta).coerceIn(100, 250)
+        web.settings.textZoom = zoom
+        prefs.edit().putInt("zoom", zoom).apply()
+        note("字體 $zoom%")
+    }
+
+    private fun applyColors() {
+        val (bg, fg) = palettes[palette]
+        findViewById<View>(R.id.root).setBackgroundColor(Color.parseColor(bg))
+        web.setBackgroundColor(Color.parseColor(bg))
+        for (id in listOf(R.id.welcome, R.id.back, R.id.themeButton, R.id.paste,
+            R.id.smaller, R.id.larger, R.id.save, R.id.shelf)) {
+            findViewById<TextView>(id).setTextColor(Color.parseColor(fg))
+        }
+        if (web.url != null) stylePage()
+    }
+
+    private fun stylePage() {
+        val (bg, fg) = palettes[palette]
+        web.evaluateJavascript("""
+            (function(){
+              var s=document.getElementById('mama-reader-style');
+              if(!s){
+                s=document.createElement('style');
+                s.id='mama-reader-style';
+                (document.head || document.documentElement).appendChild(s);
+              }
+              s.textContent='html,body,main,article,section,div,p,span,li,blockquote,header,footer,nav,table,td,h1,h2,h3,h4,h5,h6,a,b,strong,em,pre,input,textarea,button,select{' +
+                'background-color:$bg!important;color:$fg!important;text-shadow:none!important;}' +
+                'body,main,article,section,div,p,li,blockquote,pre{' +
+                'line-height:1.9!important;letter-spacing:0.04em!important;font-family:sans-serif!important;}' +
+                'a[href]{text-decoration:underline!important;}';
+            })();
+        """.trimIndent(), null)
+    }
+
+    private fun bookmark() {
+        val url = web.url?.takeIf { valid(it) } ?: return note("請先開啟小說")
+        val title = web.title?.takeIf { it.isNotBlank() } ?: url
+        val old = (0 until books.length()).firstOrNull { books.getJSONObject(it).getString("url") == url }
+        if (old != null) books.remove(old)
+        books.put(JSONObject().put("url", url).put("title", title))
+        prefs.edit().putString("books", books.toString()).apply()
+        note("已存到書架")
+    }
+
+    private fun shelf() {
+        if (books.length() == 0) return note("書架還是空的，點「存書籤」加入小說")
+        val items = List(books.length()) { books.getJSONObject(books.length() - 1 - it) }
+        val labels = items.map { it.getString("title") + "\n" + it.getString("url") }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("我的書架").setItems(labels) { _, i ->
+            openPage(items[i].getString("url"))
+        }.setNegativeButton("關閉", null).show()
+    }
+
+    private fun note(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        startClock()
+    }
+
+    override fun onPause() {
+        resumed = false
+        stopClock()
+        super.onPause()
+    }
+
+    private fun persistTime() {
+        prefs.edit().putLong("total", total).putLong("session", session).putLong("due", due).apply()
+    }
+
+    private fun stopClock() {
+        handler.removeCallbacks(alarm)
+        val start = started ?: return
+        started = null
+        val elapsed = SystemClock.uptimeMillis() - start
+        total += elapsed
+        session += elapsed
+        persistTime()
+    }
+
+    private fun startClock() {
+        if (!resumed || started != null || reminder != null) return
+        if (session >= due) {
+            showReminder()
+            return
+        }
+        started = SystemClock.uptimeMillis()
+        handler.postDelayed(alarm, due - session)
+    }
+
+    private fun showReminder() {
+        val message = TextView(this).apply {
+            textSize = 23f
+            val pad = (22 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+            text = "您已經看了 " + session / minute + " 分鐘囉！\n\n起來喝口水、伸伸懶腰，看看遠方，讓眼睛休息一下吧。\n\n累計閱讀 " + total / minute + " 分鐘"
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setView(ScrollView(this).apply { addView(message) })
+            .setCancelable(false)
+            .setPositiveButton("我知道了，休息一下") { _, _ ->
+                session = 0L
+                due = 35 * minute
+            }
+            .setNegativeButton("再看 5 分鐘") { _, _ -> due = session + 5 * minute }
+            .create()
+        reminder = dialog
+        dialog.setOnDismissListener {
+            reminder = null
+            persistTime()
+            startClock()
+        }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).textSize = 18f
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).textSize = 18f
+    }
+
+    override fun onDestroy() {
+        reminder?.dismiss()
+        web.destroy()
+        super.onDestroy()
+    }
+}

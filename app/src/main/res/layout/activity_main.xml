@@ -1,0 +1,21 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root" android:orientation="vertical" android:fitsSystemWindows="true"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <Button style="@style/ReaderButton" android:id="@+id/back" android:text="← 上一頁" />
+        <Button style="@style/ReaderButton" android:id="@+id/themeButton" android:text="換底色" />
+        <Button style="@style/ReaderButton" android:id="@+id/paste" android:text="貼網址" />
+    </LinearLayout>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <WebView android:id="@+id/web" android:layout_width="match_parent" android:layout_height="match_parent"/>
+        <TextView android:id="@+id/welcome" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:gravity="center" android:textSize="22sp" android:lineSpacingExtra="8dp"
+            android:text="媽媽小說閱讀器\n\n點上方「貼網址」開始閱讀\n或從 Facebook、Chrome\n分享小說連結到這裡"/>
+    </FrameLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <Button style="@style/ReaderButton" android:id="@+id/smaller" android:text="字變小\n−15%" />
+        <Button style="@style/ReaderButton" android:id="@+id/larger" android:text="字變大\n+15%" />
+        <Button style="@style/ReaderButton" android:id="@+id/save" android:text="存書籤" />
+        <Button style="@style/ReaderButton" android:id="@+id/shelf" android:text="書架" />
+    </LinearLayout>
+</LinearLayout>
