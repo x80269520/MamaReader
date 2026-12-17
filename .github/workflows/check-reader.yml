@@ -1,0 +1,24 @@
+name: Test installed reader
+on:
+  workflow_dispatch:
+  push:
+    paths: ['tests/reminder.py', '.github/workflows/check-reader.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo chmod 666 /dev/kvm
+          python3 -m pip install pillow
+          curl -fsSL https://github.com/x80269520/MamaReader/releases/download/v1.4-debug/MamaReader-Chapters.apk -o reader.apk
+          echo 'ea05494c250737b5bef6c2eeeb14eff842aebbff5fd0c2deafaa9eec2db29a73  reader.apk' | sha256sum -c -
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          disable-animations: true
+          script: python3 -u tests/reminder.py
