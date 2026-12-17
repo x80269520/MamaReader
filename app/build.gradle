@@ -7,11 +7,11 @@ android {
     compileSdk 35
     defaultConfig {
         // The previous CI debug key is unavailable. Keep the original installation intact.
-        applicationId 'tw.mama.reader.shelf'
+        applicationId 'tw.mama.reader.chapters'
         minSdk 24
         targetSdk 35
-        versionCode 4
-        versionName '1.3'
+        versionCode 5
+        versionName '1.4'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

@@ -28,7 +28,10 @@ class MainActivity : Activity() {
     private var ready = false
     private val paper get() = findViewById<ScrollView>(R.id.paper)
     private val saveLater = Runnable { savePosition() }
-    private var webTarget: String? = null
+    private var currentWeb: String? = null
+    private var webBook: JSONObject? = null
+    private val positionScript by lazy { assets.open("position.js").bufferedReader().use { it.readText() } }
+    private val settle = Runnable { finishWebPage() }
     private var generation = 0
     private val textView get() = findViewById<TextView>(R.id.storyText)
     private val palettes = listOf(
@@ -96,23 +99,21 @@ class MainActivity : Activity() {
                 return clean && !request.hasGesture() && host != view.url?.let { Uri.parse(it).host }
             }
 
+            override fun onPageStarted(view: WebView, url: String, icon: android.graphics.Bitmap?) {
+                if (story == null && valid(url)) {
+                    ready = false
+                    handler.removeCallbacks(settle)
+                }
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 if (story != null || !valid(url) || url != view.url) return
                 stylePage()
-                if (webTarget == url) {
-                    val y = book(url)?.optInt("y") ?: 0
-                    web.postDelayed({
-                        if (story == null && web.url == url && webTarget == url) {
-                            web.scrollTo(0, y)
-                            webTarget = null
-                            ready = true
-                        }
-                    }, 350)
-                } else ready = true
+                queueWebPage()
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                if (story == null && valid(url)) prefs.edit().putString("last", url).apply()
+                if (story == null && valid(url) && url != currentWeb) queueWebPage()
             }
         }
         findViewById<Button>(R.id.mode).setOnClickListener {
@@ -198,7 +199,9 @@ class MainActivity : Activity() {
         }
         savePosition()
         ready = false
-        webTarget = url
+        handler.removeCallbacks(settle)
+        currentWeb = null
+        webBook = null
         generation++
         story = null
         findViewById<View>(R.id.paper).visibility = View.GONE
@@ -213,7 +216,9 @@ class MainActivity : Activity() {
         savePosition()
         ready = false
         loaded = null
-        webTarget = null
+        handler.removeCallbacks(settle)
+        currentWeb = null
+        webBook = null
         val saved = book(target.url)?.takeIf { it.optString("url") == target.url }
         val offset = saved?.optInt("offset") ?: 0
         val ticket = ++generation
@@ -333,6 +338,78 @@ class MainActivity : Activity() {
         """.trimIndent(), null)
     }
 
+    private fun queueWebPage() {
+        ready = false
+        handler.removeCallbacks(settle)
+        handler.postDelayed(settle, 450)
+    }
+
+    private fun follows(entry: JSONObject, url: String): Boolean {
+        val old = Uri.parse(entry.getString("url"))
+        val next = Uri.parse(url)
+        if (old.scheme != next.scheme || old.authority != next.authority) return false
+        val links = entry.optJSONObject("position")?.optJSONArray("links")
+        if (links != null && (0 until links.length()).any { links.optString(it) == url }) return true
+        // Numeric pagination is safe to group only with a stable book identifier.
+        val paging = setOf("page", "p", "chapter", "chapter_id", "chapterId", "chapterid", "cid")
+        fun stable(uri: Uri) = uri.queryParameterNames.filterNot { it in paging }
+            .associateWith { uri.getQueryParameters(it) }
+        if (old.path == next.path && stable(old) == stable(next) &&
+            (old.pathSegments.size >= 2 || stable(old).isNotEmpty()) &&
+            paging.any { old.getQueryParameter(it) != next.getQueryParameter(it) }) return true
+        val pattern = Regex("""(?i)^(.+/(?:book|novel|read|story)/[^/]+/)(?:chapter[-_]?)?[0-9]+(?:[._-][0-9]+)?(?:\.html?)?/?$""")
+        val prefix = pattern.matchEntire(old.toString().substringBefore('?'))?.groupValues?.get(1)
+        return prefix != null && next.toString().substringBefore('?').let {
+            pattern.matchEntire(it)?.groupValues?.get(1) == prefix
+        } && stable(old) == stable(next)
+    }
+
+    private fun finishWebPage() {
+        val url = web.url ?: return
+        if (story != null || !valid(url)) return
+        val entry = book(url) ?: webBook?.takeIf { follows(it, url) }
+        currentWeb = url
+        webBook = entry
+        prefs.edit().putString("last", url).apply()
+        if (entry == null) {
+            ready = true
+            return
+        }
+        if (entry.optString("url") != url) {
+            entry.put("url", url).remove("position")
+            entry.put("y", 0)
+            persistBooks()
+            web.scrollTo(0, 0)
+        }
+        val pos = entry.optJSONObject("position")
+        if (pos != null) {
+            val anchor = JSONObject().put("index", pos.optInt("index"))
+                .put("key", pos.optString("key")).put("lines", pos.optDouble("lines", 0.0))
+                .put("top", pos.optDouble("top", 0.0))
+            web.evaluateJavascript("($positionScript)($anchor)", null)
+        } else web.scrollTo(0, entry.optInt("y"))
+        val ticket = generation
+        web.postDelayed({
+            if (ticket == generation && currentWeb == url && web.url == url && story == null) {
+                ready = true
+                savePosition()
+            }
+        }, 220)
+    }
+
+    private fun progressLabel(entry: JSONObject): String {
+        val title = entry.getString("title")
+        val storyPage = Story.parse(Uri.parse(entry.getString("url")))
+        if (storyPage != null) return "$title\n第 ${storyPage.page} 頁・第 ${entry.optInt("line", 1)} 行"
+        val pos = entry.optJSONObject("position") ?: return title
+        val chapter = pos.optString("chapter")
+        val page = Regex("[0-9]{1,7}").find(pos.optString("page"))?.value
+        val line = pos.optDouble("lines", 0.0).toInt().coerceAtLeast(0) + 1
+        val parts = listOfNotNull(chapter.takeIf { it.isNotBlank() }, page?.let { "第 $it 頁" },
+            "第 ${pos.optInt("index") + 1} 段", "段內第 $line 行")
+        return title + "\n" + parts.joinToString("・")
+    }
+
     private fun book(url: String): JSONObject? {
         val id = Story.parse(Uri.parse(url))?.id
         return (0 until books.length()).asSequence().map { books.getJSONObject(it) }
@@ -375,7 +452,15 @@ class MainActivity : Activity() {
         val url = current?.url ?: web.url ?: return
         val entry = book(url) ?: return
         if (current == null) {
+            if (currentWeb != url) return
+            webBook = entry
             entry.put("y", web.scrollY)
+            web.evaluateJavascript("($positionScript)(null)") { raw ->
+                if (entry.optString("url") != url || currentWeb != url) return@evaluateJavascript
+                val position = runCatching { JSONObject(raw) }.getOrNull() ?: return@evaluateJavascript
+                entry.put("position", position)
+                persistBooks()
+            }
         } else {
             val page = loaded ?: return
             val offset = currentOffset()
@@ -391,6 +476,7 @@ class MainActivity : Activity() {
     }
 
     private fun bookmark() {
+        if (story == null && !ready && web.url != null) return note("請等網頁載入")
         if (story != null && !ready) return note("請等正文載入")
         val url = story?.url ?: web.url?.takeIf { valid(it) } ?: return note("請先開啟小說")
         val title = (loaded?.takeIf { story != null }?.title ?: web.title.orEmpty())
@@ -430,7 +516,7 @@ class MainActivity : Activity() {
         savePosition()
         if (books.length() == 0) return note("書架還是空的，點「存書籤」加入小說")
         val items = List(books.length()) { books.getJSONObject(books.length() - 1 - it) }
-        val labels = items.map { it.getString("title") }.toTypedArray()
+        val labels = items.map { progressLabel(it) }.toTypedArray()
         val dialog = AlertDialog.Builder(this).setTitle("我的書架 · 長按改名")
             .setItems(labels) { _, i -> openPage(items[i].getString("url")) }
             .setNegativeButton("關閉", null).show()
@@ -509,6 +595,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(saveLater)
+        handler.removeCallbacks(settle)
         reminder?.dismiss()
         web.destroy()
         super.onDestroy()

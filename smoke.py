@@ -29,7 +29,7 @@ def read(page):
     raise RuntimeError('Native text did not load')
 
 adb('install','app/build/outputs/apk/debug/app-debug.apk')
-pkg='tw.mama.reader.shelf'
+pkg='tw.mama.reader.chapters'
 def start():
     adb('shell','am','start','-W','-n',pkg+'/tw.mama.reader.MainActivity')
 start()
@@ -73,7 +73,9 @@ def progress():
 adb('shell','input','swipe',w//2,int(h*.75),w//2,int(h*.3),650)
 time.sleep(2)
 tap(find('書架'))
-row=find('離線閱讀測試')
+def shelf_row(name):
+    return next(n for n in ui() if n.get('text').splitlines()[:1]==[name])
+row=shelf_row('離線閱讀測試')
 assert not any('https://' in n.get('text') for n in ui())
 a,b,c,d=bounds(row)
 adb('shell','input','swipe',(a+c)//2,(b+d)//2,(a+c)//2,(b+d)//2,950)
@@ -92,10 +94,65 @@ adb('shell','am','force-stop',pkg)
 start()
 read(2)
 tap(find('書架'))
-tap(find(name))
+tap(shelf_row(name))
 read(2)
 time.sleep(1)
 after=progress()
 assert before==after,(before,after)
 print('Renamed and resumed page 2 at line',after['line'],'offset',after['offset'])
+
+# Serve real HTML to the emulator without relying on a third-party novel site.
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from threading import Thread
+class Site(BaseHTTPRequestHandler):
+    def do_GET(self):
+        chapter=2 if self.path.startswith('/second') else 1
+        link='/second' if chapter==1 else '/second?page=2'
+        label='下一章' if chapter==1 else '下一頁'
+        body=''.join(f'<p>第{i}段，午後的陽光照在院子裡，小貓正睡得香甜。</p>' for i in range(90))
+        data=f'''<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+        <title>春日故事</title><article><a href="{link}" style="display:block;padding:15px">{label}</a>
+        <h1>第{chapter}章</h1>{body}</article>'''.encode()
+        self.send_response(200)
+        self.send_header('Content-Type','text/html; charset=utf-8')
+        self.end_headers()
+        self.wfile.write(data)
+
+server=ThreadingHTTPServer(('127.0.0.1',18763),Site)
+Thread(target=server.serve_forever,daemon=True).start()
+adb('reverse','tcp:18763','tcp:18763')
+def web_progress():
+    time.sleep(2)
+    xml=adb('exec-out','run-as',pkg,'cat','shared_prefs/reader.xml')
+    entries=json.loads(ET.fromstring(xml).find("./string[@name='books']").text)
+    assert len(entries)==2 and entries[0]==before
+    print('Web progress',entries[1]['url'],entries[1].get('position',{}).get('index'))
+    return entries[1]
+tap(find('貼網址'))
+tap(find('android.widget.EditText'))
+adb('shell','input','text','http://127.0.0.1:18763/start')
+tap(find('開啟'))
+time.sleep(4)
+tap(find('存書籤'))
+assert web_progress()['position']['chapter']=='第1章'
+for target in ['/second','/second?page=2']:
+    view=find('android.webkit.WebView')
+    x,y,r,b=bounds(view)
+    adb('shell','input','tap',(x+r)//2,y+int(h*.043))
+    time.sleep(2)
+    assert web_progress()['url'].endswith(target)
+adb('shell','input','swipe',w//2,int(h*.75),w//2,int(h*.25),520)
+saved=web_progress()['position']
+assert saved['chapter']=='第2章' and saved['page']=='2' and saved['index']>0
+tap(find('書架'))
+tap(shelf_row(name))
+read(2)
+tap(find('書架'))
+row=shelf_row('春日故事')
+assert '第2章' in row.get('text') and '第 2 頁' in row.get('text') and 'http' not in row.get('text')
+tap(row)
+time.sleep(3)
+returned=web_progress()['position']
+assert returned['index']==saved['index'] and abs(returned['lines']-saved['lines'])<0.15
+print('Web chapter, pagination and two independent books passed',returned['index']+1)
 
