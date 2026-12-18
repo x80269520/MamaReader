@@ -1,4 +1,22 @@
-function position(saved, cueOnly) {
+function position(saved, cueOnly, tap) {
+  if (tap) {
+    const el = document.elementFromPoint(innerWidth*tap[0],innerHeight*tap[1]);
+    if (!el) return {};
+    for (let p=el; p && p!==document.body; p=p.parentElement) {
+      if (['fixed','sticky'].includes(getComputedStyle(p).position)) return {};
+    }
+    const a = el.closest('a[href]');
+    if (!a) return {text:!!el.closest('article,main,p,pre,blockquote,#content,.chapter-content') &&
+      !el.closest('button,input,select,textarea,[role],[onclick],[contenteditable]')};
+    const label = a.innerText.replace(/[\s<《«‹>»›→←]+/g,'');
+    if (!/^(?:[上下]一?[章回節节頁页話话]|[前後]一[章頁页]|次(?:へ|の話|のページ|のエピソード)|前(?:へ|の話|のページ|のエピソード)|(?:다음|이전)(?:화|회|편|페이지)|(?:next|prev|previous)(?:chapter|episode|page|part)?)$/i.test(label)) return {};
+    const url = new URL(a.href,location.href);
+    if (url.origin !== location.origin || url.username || url.password || a.hasAttribute('download') ||
+        url.pathname+url.search === location.pathname+location.search ||
+        /(?:^|[\/_.-])(?:ads?|advert|click|promo|offer|shop|redirect|out|go|track|jump|sponsor)(?:[\/_.-]|$)/i.test(decodeURIComponent(url.pathname)) ||
+        /(?:https?:|\/\/|(?:^|[?&])(?:url|target|dest|redirect|link|to|next|return)=)/i.test(decodeURIComponent(url.search))) return {};
+    return {chapterUrl:url.href};
+  }
   const root = document.querySelector('#chaptercontent,#chapterContent,#content,.chapter-content,.read-content,.novel-content,article,main') || document.body;
   if (!root) return null;
   const blocks = Array.from(root.querySelectorAll('p,.whitespace-pre-line,pre,blockquote,div'))

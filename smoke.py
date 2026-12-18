@@ -106,8 +106,14 @@ print('Renamed and resumed page 2 at line',after['line'],'offset',after['offset'
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from threading import Thread
 clean_pages=set()
+ad_hits=[]
 class Site(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith('/shop'):
+            ad_hits.append(self.path)
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.path.startswith('/clean/'):
             clean_pages.add(self.path[6:])
             self.send_response(204)
@@ -123,6 +129,12 @@ class Site(BaseHTTPRequestHandler):
         data=f'''<meta charset="utf-8"><meta name="viewport" content="width=device-width">
         <title>春日故事</title><article><a target="_blank" href="{link}" style="display:block;padding:15px">{label}</a>
         <h1>第{chapter}章</h1>{body}</article>
+        <a href="/shop" style="position:absolute;top:45vh;left:0;width:100%;height:14vh;z-index:90">下一頁</a>
+        <script>
+        for (let event of ['touchstart','pointerdown','click']) {{
+          document.addEventListener(event,()=>fetch('/shop?event='+event),true);
+        }}
+        </script>
         <section id="splash" style="position:fixed;inset:0;z-index:9999">廣告 ×</section>
         <script>
         setTimeout(()=>{{
@@ -163,6 +175,12 @@ tap(find('開啟'))
 time.sleep(4)
 tap(find('存書籤'))
 assert web_progress()['position']['chapter']=='第1章'
+x,y,r,b=bounds(find('android.webkit.WebView'))
+adb('shell','input','tap',(x+r)//2,(y+b)//2)
+time.sleep(1)
+assert not ad_hits, ad_hits
+assert web_progress()['url'].endswith('/start')
+print('Fake next button ignored')
 for target in ['/second','/second?page=2']:
     view=find('android.webkit.WebView')
     x,y,r,b=bounds(view)
@@ -173,6 +191,8 @@ assert {'/start','/second','/second?page=2'} <= clean_pages, clean_pages
 print('Ad overlays hidden on all three pages',clean_pages)
 adb('shell','input','swipe',w//2,int(h*.75),w//2,int(h*.25),520)
 saved=web_progress()['position']
+assert not ad_hits, ad_hits
+print('No webpage touch or ad requests')
 assert saved['chapter']=='第2章' and saved['page']=='2' and saved['index']>0
 tap(find('書架'))
 tap(shelf_row(name))

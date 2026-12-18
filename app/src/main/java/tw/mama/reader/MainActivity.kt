@@ -111,38 +111,69 @@ class MainActivity : Activity() {
             .setSingleChoiceItems(arrayOf("開啟", "關閉"), if (tapPages) 0 else 1) { d, i ->
                 tapPages = i == 0
                 prefs.edit().putBoolean("tapPages", tapPages).apply()
-                if (story == null && web.url != null) installWebTap()
                 d.dismiss()
             }.show()
     }
 
-    private fun installWebTap() {
-        web.evaluateJavascript("""
-            (function(enabled) {
-              if (window.mamaTap) document.removeEventListener('click', window.mamaTap, true);
-              if (!enabled) return;
-              if (!window.mamaScrollGuard) {
-                window.mamaScrollGuard = true;
-                document.addEventListener('scroll',function(){window.mamaMoved=performance.now()},true);
-                document.addEventListener('touchstart',function(){
-                  window.mamaStopping = performance.now()-window.mamaMoved < 350;
-                },{capture:true,passive:true});
-              }
-              window.mamaTap = function(e) {
-                if (window.mamaStopping || performance.now()-window.mamaMoved < 350) return;
-                if (!e.isTrusted || !e.detail || !e.target.closest || e.target.closest(
-                  'a,button,input,textarea,label,select,summary,video,[role],[onclick],[contenteditable]')) return;
-                if (!e.target.closest('article,main,p,pre,blockquote,#content,.chapter-content') ||
-                    String(window.getSelection())) return;
-                var dir = e.clientY < innerHeight/3 ? -1 : e.clientY > innerHeight*2/3 ? 1 : 0;
-                if (!dir) return;
-                e.preventDefault();
-                e.stopImmediatePropagation();
-                window.scrollBy(0,Math.floor(innerHeight*0.82)*dir);
-              };
-              document.addEventListener('click',window.mamaTap,true);
-            })($tapPages);
-        """.trimIndent(), null)
+    private var lastWebMovement = -1000L
+    private var chapterLoad = false
+
+    // In reading mode the page never receives the finger's down/up events.
+    private fun protectWebTouches() {
+        val detector = android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: android.view.MotionEvent): Boolean {
+                web.flingScroll(0, 0)
+                return true
+            }
+
+            override fun onScroll(first: android.view.MotionEvent?, e: android.view.MotionEvent,
+                                  dx: Float, dy: Float): Boolean {
+                web.scrollBy(0, dy.toInt())
+                return true
+            }
+
+            override fun onFling(first: android.view.MotionEvent?, e: android.view.MotionEvent,
+                                 vx: Float, vy: Float): Boolean {
+                web.flingScroll(0, -vy.toInt())
+                return true
+            }
+
+            override fun onSingleTapConfirmed(e: android.view.MotionEvent): Boolean {
+                if (!clean || !ready || story != null || web.width == 0 || web.height == 0 ||
+                    e.downTime - lastWebMovement < 350 || isDestroyed) return true
+                val page = web.url ?: return true
+                val ticket = generation
+                val x = e.x / web.width
+                val y = e.y / web.height
+                web.evaluateJavascript("($positionScript)(null,false,[$x,$y])") { raw ->
+                    if (!clean || !ready || story != null || page != web.url || ticket != generation ||
+                        isDestroyed || reminder != null || resting) return@evaluateJavascript
+                    val hit = runCatching { JSONObject(raw) }.getOrNull() ?: return@evaluateJavascript
+                    val target = hit.optString("chapterUrl")
+                    if (target.isNotEmpty()) {
+                        val next = Uri.parse(target)
+                        val old = Uri.parse(page)
+                        if (!valid(target) || next.scheme != old.scheme || next.authority != old.authority ||
+                            next.userInfo != null || next.host.isNullOrBlank() || adHost(next.host.orEmpty()) ||
+                            next.host.orEmpty().contains("shopee") || next.host == "shp.ee") return@evaluateJavascript
+                        savePosition()
+                        ready = false
+                        chapterLoad = true
+                        web.loadUrl(target)
+                    } else if (tapPages && hit.optBoolean("text")) {
+                        val dir = if (y < 0.333f) -1 else if (y > 0.667f) 1 else 0
+                        web.scrollBy(0, (dir * web.height * 0.82).toInt())
+                    }
+                }
+                return true
+            }
+        })
+        web.setOnTouchListener { _, event ->
+            if (!clean) false else {
+                if (ready && story == null) detector.onTouchEvent(event)
+                true
+            }
+        }
     }
 
     private var lastMovement = -1000L
@@ -259,6 +290,7 @@ class MainActivity : Activity() {
         web = findViewById(R.id.web)
         val scroll = View.OnScrollChangeListener { source, _, _, _, _ ->
             if (source === paper) lastMovement = SystemClock.uptimeMillis()
+            if (source === web) lastWebMovement = SystemClock.uptimeMillis()
             findViewById<View>(R.id.lineCue).visibility = View.GONE
             if (ready) {
                 handler.removeCallbacks(saveLater)
@@ -269,6 +301,7 @@ class MainActivity : Activity() {
         paper.isSaveEnabled = false
         web.setOnScrollChangeListener(scroll)
         nativeTaps()
+        protectWebTouches()
         tapPages = prefs.getBoolean("tapPages", true)
         palette = prefs.getInt("palette", 0).coerceIn(0, 2)
         zoom = prefs.getInt("zoom", 160).coerceIn(100, 250)
@@ -305,7 +338,7 @@ class MainActivity : Activity() {
                 if ((resting || reminder != null) && request.isForMainFrame) return true
                 if (!request.isForMainFrame) return false
                 val host = request.url.host.orEmpty().lowercase()
-                if (clean && adHost(host)) return true
+                if (clean && (adHost(host) || chapterLoad || !request.isRedirect)) return true
                 if (host.contains("shopee") || host == "shp.ee" || host.endsWith(".shp.ee")) return true
                 if (Story.matches(request.url)) {
                     openPage(request.url.toString())
@@ -351,10 +384,11 @@ class MainActivity : Activity() {
                 if (current.local) showHistory() else showStory(current, refresh = true)
                 return@setOnClickListener
             }
-            clean = !clean
-            web.settings.setSupportMultipleWindows(clean)
-            (it as Button).text = if (clean) "看原文" else "純文字"
-            stylePage()
+            if (!clean) setReadingMode(true)
+            else if (web.url != null) alert().setTitle("要開啟原網頁嗎？")
+                .setMessage("原網頁可能有廣告，點擊保護會暫時關閉。")
+                .setNegativeButton("繼續安全閱讀", null)
+                .setPositiveButton("看原文") { _, _ -> setReadingMode(false) }.show()
         }
         findViewById<Button>(R.id.back).setOnClickListener {
             val current = story
@@ -449,7 +483,16 @@ class MainActivity : Activity() {
         return true
     }
 
+    private fun setReadingMode(guarded: Boolean) {
+        clean = guarded
+        web.settings.setSupportMultipleWindows(clean)
+        findViewById<Button>(R.id.mode).text = if (clean) "看原文" else "純文字"
+        stylePage()
+    }
+
     private fun openPage(input: String) {
+        chapterLoad = false
+        if (!clean) setReadingMode(true)
         Story.parse(Uri.parse(input))?.takeIf { it.local }?.let { showStory(it); return }
         val url = sharedLink(input)
         if (!valid(url)) return
@@ -626,7 +669,6 @@ class MainActivity : Activity() {
     private fun stylePage() {
         if (story != null) return
         val (bg, fg) = palettes[palette]
-        installWebTap()
         web.evaluateJavascript("($readerScript)($clean)", null)
         if (!clean) {
             reveal.run()
@@ -687,6 +729,7 @@ class MainActivity : Activity() {
 
     private fun finishWebPage() {
         val url = web.url ?: return
+        chapterLoad = false
         if (failedUrl != null || story != null || !valid(url)) return
         previousFrame = null
         val entry = book(url) ?: webBook?.takeIf { follows(it, url) }
