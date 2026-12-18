@@ -15,7 +15,7 @@ function reader(enabled) {
     '.ad-overlay,.ad-interstitial,.video-ad,.floating-ad,[id^="google_vignette"],',
     '[data-mama-float]{display:none!important}',
     'body *{background-image:none!important}',
-    'html[data-mama-scroll],html[data-mama-scroll] body{overflow-y:auto!important}'
+    'html[data-mama-scroll],html[data-mama-scroll] body{overflow:visible!important;height:auto!important;max-height:none!important;touch-action:auto!important}'
   ].join('');
   const focus = [
     'body [data-mama-path] > :not([data-mama-path]):not([data-mama-keep]),',
