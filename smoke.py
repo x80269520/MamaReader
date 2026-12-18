@@ -105,8 +105,14 @@ print('Renamed and resumed page 2 at line',after['line'],'offset',after['offset'
 # Serve real HTML to the emulator without relying on a third-party novel site.
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from threading import Thread
+clean_pages=set()
 class Site(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith('/clean/'):
+            clean_pages.add(self.path[6:])
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.path.startswith('/unavailable'):
             self.send_error(503)
             return
@@ -115,8 +121,25 @@ class Site(BaseHTTPRequestHandler):
         label='次のエピソード' if chapter==1 else '다음화'
         body=''.join(f'<p>第{i}段，午後的陽光照在院子裡，小貓正睡得香甜。</p>' for i in range(90))
         data=f'''<meta charset="utf-8"><meta name="viewport" content="width=device-width">
-        <title>春日故事</title><article><a href="{link}" style="display:block;padding:15px">{label}</a>
-        <h1>第{chapter}章</h1>{body}</article>'''.encode()
+        <title>春日故事</title><article><a target="_blank" href="{link}" style="display:block;padding:15px">{label}</a>
+        <h1>第{chapter}章</h1>{body}</article>
+        <section id="splash" style="position:fixed;inset:0;z-index:9999">廣告 ×</section>
+        <script>
+        setTimeout(()=>{{
+          let box=document.createElement('div');
+          box.innerHTML='<button>×</button> ▶ 00:00 <input type="range">';
+          document.body.appendChild(box);
+          setTimeout(()=>{{
+            box.style.cssText='position:fixed;right:0;bottom:0;z-index:999';
+            document.body.style.overflow='hidden';
+          }},100);
+          setTimeout(()=>{{
+            if (!box.getClientRects().length && !document.getElementById('splash').getClientRects().length &&
+                document.querySelector('article').offsetHeight>100 && getComputedStyle(document.body).overflowY!='hidden')
+              fetch('/clean'+location.pathname+location.search);
+          }},650);
+        }},600);
+        </script>'''.encode()
         self.send_response(200)
         self.send_header('Content-Type','text/html; charset=utf-8')
         self.end_headers()
@@ -146,6 +169,8 @@ for target in ['/second','/second?page=2']:
     adb('shell','input','tap',(x+r)//2,y+int(h*.043))
     time.sleep(2)
     assert web_progress()['url'].endswith(target)
+assert {'/start','/second','/second?page=2'} <= clean_pages, clean_pages
+print('Ad overlays hidden on all three pages',clean_pages)
 adb('shell','input','swipe',w//2,int(h*.75),w//2,int(h*.25),520)
 saved=web_progress()['position']
 assert saved['chapter']=='第2章' and saved['page']=='2' and saved['index']>0

@@ -230,7 +230,13 @@ class MainActivity : Activity() {
     )
     private var palette = 0
     private var zoom = 160
-    private var clean = true
+    @Volatile private var clean = true
+    private val adHosts = listOf("doubleclick.net", "googlesyndication.com", "googleadservices.com",
+        "securepubads.g.doubleclick.net", "ads.pubmatic.com", "adnxs.com", "taboola.com", "outbrain.com",
+        "imasdk.googleapis.com", "adsrvr.org", "popads.net", "popcash.net", "adsterra.com")
+
+    private fun adHost(host: String): Boolean =
+        adHosts.any { host == it || host.endsWith(".$it") }
     private val readerScript by lazy { assets.open("reader.js").bufferedReader().use { it.readText() } }
     private val books by lazy { JSONArray(prefs.getString("books", "[]") ?: "[]") }
     private val handler = Handler(Looper.getMainLooper())
@@ -273,11 +279,23 @@ class MainActivity : Activity() {
         with(web.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
+            javaScriptCanOpenWindowsAutomatically = false
+            mediaPlaybackRequiresUserGesture = true
+            setSupportMultipleWindows(true)
             allowFileAccess = false
             allowContentAccess = false
             textZoom = zoom
         }
         web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
+                if (!clean || request.isForMainFrame) return null
+                val uri = request.url
+                val path = uri.path.orEmpty().lowercase()
+                if (!adHost(uri.host.orEmpty().lowercase()) &&
+                    !path.endsWith(".mp4") && !path.endsWith(".m3u8") && !path.endsWith(".webm")) return null
+                return android.webkit.WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(byteArrayOf()))
+            }
+
             override fun onPageCommitVisible(view: WebView, url: String) {
                 if (valid(url)) stylePage()
             }
@@ -287,6 +305,7 @@ class MainActivity : Activity() {
                 if ((resting || reminder != null) && request.isForMainFrame) return true
                 if (!request.isForMainFrame) return false
                 val host = request.url.host.orEmpty().lowercase()
+                if (clean && adHost(host)) return true
                 if (host.contains("shopee") || host == "shp.ee" || host.endsWith(".shp.ee")) return true
                 if (Story.matches(request.url)) {
                     openPage(request.url.toString())
@@ -307,7 +326,7 @@ class MainActivity : Activity() {
                 if (story == null && valid(url)) {
                     if (failedUrl != null && failedUrl != url) clearFailure()
                     captureFrame()
-                    if (palette == 2 && clean) {
+                    if (clean) {
                         web.alpha = 0f
                         handler.removeCallbacks(reveal)
                         handler.postDelayed(reveal, 3000)
@@ -333,6 +352,7 @@ class MainActivity : Activity() {
                 return@setOnClickListener
             }
             clean = !clean
+            web.settings.setSupportMultipleWindows(clean)
             (it as Button).text = if (clean) "看原文" else "純文字"
             stylePage()
         }
